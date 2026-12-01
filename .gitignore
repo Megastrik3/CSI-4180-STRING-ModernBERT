@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Model checkpoints and dataset cache (too large for GitHub)
+*.pt
+cache/
