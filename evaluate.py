@@ -17,7 +17,7 @@ from seqeval.metrics import (
 )
 from tqdm import tqdm
 
-from dataset import create_dataloader, load_or_build_split
+from dataset import SUPPORTED_DATASETS, create_dataloader, load_or_build_split
 from string_modernbert import COORDS_MODEL_TYPES, build_model
 
 
@@ -177,7 +177,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--dataset",
         type=str,
-        choices=["conll2003", "funsd"],
+        choices=list(SUPPORTED_DATASETS),
         default=None,
         help="Dataset override (defaults to dataset stored in checkpoint, or 'conll2003').",
     )

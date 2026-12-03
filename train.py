@@ -14,7 +14,7 @@ import torch
 from tqdm import tqdm
 from transformers import get_cosine_schedule_with_warmup
 
-from dataset import create_dataloader, load_all_splits, make_collate_fn
+from dataset import SUPPORTED_DATASETS, create_dataloader, load_all_splits, make_collate_fn
 from evaluate import evaluate_model, forward_batch, get_amp_dtype
 from string_modernbert import MODEL_TYPES, build_model
 
@@ -363,9 +363,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--dataset",
         type=str,
-        choices=["conll2003", "funsd"],
+        choices=list(SUPPORTED_DATASETS),
         default="conll2003",
-        help="Dataset to train on ('conll2003' with 3D syntax or 'funsd' with 2D layout).",
+        help="Dataset to train on ('conll2003' with 3D syntax, or 'funsd'/'funsd_plus' with 2D layout).",
     )
     parser.add_argument(
         "--seeds",

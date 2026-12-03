@@ -1,4 +1,4 @@
-"""NER dataset loading (CoNLL-2003 with spaCy syntax, FUNSD with 2D layout), 3D coordinates, and caching."""
+"""NER dataset loading (CoNLL-2003 with spaCy syntax, FUNSD/FUNSD+ with 2D layout), 3D coordinates, and caching."""
 
 from __future__ import annotations
 
@@ -8,14 +8,14 @@ from typing import Any, Literal
 
 import spacy
 import torch
-from datasets import load_dataset
+from datasets import ClassLabel, Features, Sequence, Value, load_dataset
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 
 DEFAULT_MODEL_NAME = "answerdotai/ModernBERT-base"
-SUPPORTED_DATASETS = ("conll2003", "funsd")
+SUPPORTED_DATASETS = ("conll2003", "funsd", "funsd_plus")
 CONLL_LABELS = [
     "O",
     "B-PER",
@@ -60,7 +60,94 @@ def load_funsd_dataset():
     }
 
 
-def _compute_funsd_coords(bboxes: list[list[int]]) -> tuple[list[float], list[float]]:
+def _convert_funsd_plus_example(example: dict[str, Any]) -> dict[str, Any]:
+    """Normalize FUNSD+ pixel bboxes to [0..1000] and convert entity labels to IOB2 ner_tags."""
+    image = example["image"]
+    width, height = image.size
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid image dimensions for FUNSD+ example: {(width, height)}")
+
+    scale_x = 1000.0 / float(width)
+    scale_y = 1000.0 / float(height)
+    norm_bboxes = [
+        [
+            float(x0) * scale_x,
+            float(y0) * scale_y,
+            float(x1) * scale_x,
+            float(y1) * scale_y,
+        ]
+        for x0, y0, x1, y1 in example["bboxes"]
+    ]
+
+    raw_labels = example["labels"]
+    ner_tags = [0] * len(raw_labels)
+    grouped_words = example.get("grouped_words") or [[i] for i in range(len(raw_labels))]
+    covered: set[int] = set()
+    for group in grouped_words:
+        prev_lbl = 0
+        for idx in group:
+            if idx < 0 or idx >= len(raw_labels):
+                continue
+            covered.add(idx)
+            lbl = int(raw_labels[idx])
+            if lbl <= 0:
+                ner_tags[idx] = 0
+                prev_lbl = 0
+            elif lbl != prev_lbl:
+                ner_tags[idx] = 2 * lbl - 1
+                prev_lbl = lbl
+            else:
+                ner_tags[idx] = 2 * lbl
+    for idx, raw_lbl in enumerate(raw_labels):
+        if idx not in covered:
+            lbl = int(raw_lbl)
+            ner_tags[idx] = (2 * lbl - 1) if lbl > 0 else 0
+
+    return {
+        "words": example["words"],
+        "bboxes": norm_bboxes,
+        "ner_tags": ner_tags,
+    }
+
+
+def load_funsd_plus_dataset():
+    """Load konfuzio/funsd_plus, normalize pixel boxes & IOB2 tags, and carve a deterministic val split."""
+    raw = load_dataset("konfuzio/funsd_plus")
+    funsd_plus_features = Features(
+        {
+            "words": Sequence(Value("string")),
+            "bboxes": Sequence(Sequence(Value("float64"))),
+            "ner_tags": Sequence(ClassLabel(names=FUNSD_LABELS)),
+        }
+    )
+    for split_name in list(raw.keys()):
+        remove_cols = [
+            col
+            for col in raw[split_name].column_names
+            if col not in ("words", "bboxes", "ner_tags")
+        ]
+        raw[split_name] = raw[split_name].map(
+            _convert_funsd_plus_example,
+            remove_columns=remove_cols,
+            features=funsd_plus_features,
+            desc=f"Preparing funsd_plus/{split_name}",
+        )
+
+    if "validation" in raw:
+        return {
+            "train": raw["train"],
+            "validation": raw["validation"],
+            "test": raw["test"],
+        }
+    train_val = raw["train"].train_test_split(test_size=FUNSD_VAL_RATIO, seed=FUNSD_SPLIT_SEED)
+    return {
+        "train": train_val["train"],
+        "validation": train_val["test"],
+        "test": raw["test"],
+    }
+
+
+def _compute_funsd_coords(bboxes: list[list[float | int]]) -> tuple[list[float], list[float]]:
     """Convert FUNSD [x0, y0, x1, y1] (0..1000) boxes to scaled [0..100] center coordinates."""
     x_centers: list[float] = []
     y_centers: list[float] = []
@@ -220,7 +307,7 @@ def _cache_file_path(
 ) -> Path:
     model_hash = hashlib.md5(model_name.encode("utf-8")).hexdigest()[:8]
     safe_name = model_name.replace("/", "_")
-    if dataset_name == "funsd":
+    if dataset_name in ("funsd", "funsd_plus"):
         variant = f"val{FUNSD_VAL_RATIO}_seed{FUNSD_SPLIT_SEED}"
     else:
         variant = spacy_model.replace("/", "_")
@@ -232,6 +319,8 @@ def _load_raw_dataset(dataset_name: str):
         return load_conll2003_dataset()
     if dataset_name == "funsd":
         return load_funsd_dataset()
+    if dataset_name == "funsd_plus":
+        return load_funsd_plus_dataset()
     raise ValueError(f"Unsupported dataset '{dataset_name}'. Expected one of {SUPPORTED_DATASETS}.")
 
 
@@ -256,7 +345,7 @@ def load_or_build_split(
     raw_dataset: Any | None = None,
     tokenizer: PreTrainedTokenizerBase | None = None,
     nlp: spacy.language.Language | None = None,
-    dataset_name: Literal["conll2003", "funsd"] = "conll2003",
+    dataset_name: Literal["conll2003", "funsd", "funsd_plus"] = "conll2003",
 ) -> tuple[CoNLL3DSyntaxDataset, PreTrainedTokenizerBase]:
     """Load a cached dataset split or extract 3D coordinates, tokenize, align, and cache it."""
     if dataset_name not in SUPPORTED_DATASETS:
@@ -284,7 +373,7 @@ def load_or_build_split(
         raw_dataset = _load_raw_dataset(dataset_name)
 
     split_data = raw_dataset[split]
-    default_labels = FUNSD_LABELS if dataset_name == "funsd" else CONLL_LABELS
+    default_labels = FUNSD_LABELS if dataset_name in ("funsd", "funsd_plus") else CONLL_LABELS
     ner_feature = split_data.features.get("ner_tags")
     if ner_feature is not None and hasattr(ner_feature, "feature") and hasattr(ner_feature.feature, "names"):
         label_names = list(ner_feature.feature.names)
@@ -335,7 +424,7 @@ def load_all_splits(
     max_len: int = 128,
     cache_dir: str | Path = "./cache",
     spacy_model: str = "en_core_web_sm",
-    dataset_name: Literal["conll2003", "funsd"] = "conll2003",
+    dataset_name: Literal["conll2003", "funsd", "funsd_plus"] = "conll2003",
 ) -> tuple[dict[str, CoNLL3DSyntaxDataset], PreTrainedTokenizerBase]:
     """Load train, validation, and test splits with disk caching."""
     if dataset_name not in SUPPORTED_DATASETS:

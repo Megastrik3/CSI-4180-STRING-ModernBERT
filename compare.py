@@ -267,14 +267,20 @@ def build_markdown_report(
 
     entity_types = infer_entity_types(all_runs)
     dataset_name = infer_dataset_name(all_runs)
-    if dataset_name == "funsd":
-        title = f"# FUNSD Layout NER Benchmark: {base_label} vs. {str_label}"
+    if dataset_name == "funsd_plus":
+        dataset_title = "FUNSD+ Layout NER Benchmark"
+    elif dataset_name == "funsd":
+        dataset_title = "FUNSD Layout NER Benchmark"
     else:
-        title = f"# CoNLL-2003 NER Benchmark: {base_label} vs. {str_label}"
-    if dataset_name == "funsd" and baseline_type == "baseline" and string_type == "string":
-        title = "# FUNSD Layout NER Benchmark: Baseline ModernBERT vs. 3D 2D-Layout Cayley-STRING ModernBERT"
-    elif dataset_name != "funsd" and baseline_type == "baseline" and string_type == "string":
-        title = "# CoNLL-2003 NER Benchmark: Baseline ModernBERT vs. 3D Syntactic Cayley-STRING ModernBERT"
+        dataset_title = "CoNLL-2003 NER Benchmark"
+
+    if baseline_type == "baseline" and string_type == "string":
+        if dataset_name in ("funsd", "funsd_plus"):
+            title = f"# {dataset_title}: Baseline ModernBERT vs. 3D 2D-Layout Cayley-STRING ModernBERT"
+        else:
+            title = f"# {dataset_title}: Baseline ModernBERT vs. 3D Syntactic Cayley-STRING ModernBERT"
+    else:
+        title = f"# {dataset_title}: {base_label} vs. {str_label}"
 
     base_series = extract_metric_series(base_runs, entity_types)
     str_series = extract_metric_series(str_runs, entity_types)
