@@ -1,0 +1,33 @@
+{
+  "loss": 0.8184353529879477,
+  "precision": 0.6626425217974514,
+  "recall": 0.68826192964124,
+  "f1": 0.6752092943789509,
+  "per_entity": {
+    "HEADER": {
+      "precision": 0.4125,
+      "recall": 0.39285714285714285,
+      "f1": 0.4024390243902438,
+      "support": 168
+    },
+    "QUESTION": {
+      "precision": 0.7247043363994744,
+      "recall": 0.7382864792503346,
+      "f1": 0.7314323607427056,
+      "support": 1494
+    },
+    "ANSWER": {
+      "precision": 0.6207692307692307,
+      "recall": 0.6674937965260546,
+      "f1": 0.6432841769629334,
+      "support": 1209
+    }
+  },
+  "report_text": "              precision    recall  f1-score   support\n\n      ANSWER     0.6208    0.6675    0.6433      1209\n      HEADER     0.4125    0.3929    0.4024       168\n    QUESTION     0.7247    0.7383    0.7314      1494\n\n   micro avg     0.6626    0.6883    0.6752      2871\n   macro avg     0.5860    0.5995    0.5924      2871\nweighted avg     0.6627    0.6883    0.6751      2871\n",
+  "eval_samples_per_sec": 70.60547586117062,
+  "eval_time_sec": 1.6004424390848726,
+  "checkpoint": "runs_funsd_plus_ep10/string/seed_42/best_model.pt",
+  "split": "test",
+  "model_type": "string",
+  "dataset_name": "funsd_plus"
+}

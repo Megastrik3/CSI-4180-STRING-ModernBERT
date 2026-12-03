@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import random
 import time
@@ -340,6 +341,12 @@ def train_single_seed(
         json.dump(metrics_payload, f, indent=2)
     print(f"Saved checkpoint to {best_ckpt_path} and metrics to {metrics_path}")
 
+    optimizer.zero_grad(set_to_none=True)
+    del model, optimizer, scheduler, scaler, best_ckpt
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
     return metrics_payload
 
 
@@ -400,13 +407,18 @@ def main() -> None:
     )
 
     for seed in args.seeds:
-        train_single_seed(
-            seed=seed,
-            args=args,
-            datasets_by_split=datasets_by_split,
-            pad_token_id=tokenizer.pad_token_id,
-            device=device,
-        )
+        try:
+            train_single_seed(
+                seed=seed,
+                args=args,
+                datasets_by_split=datasets_by_split,
+                pad_token_id=tokenizer.pad_token_id,
+                device=device,
+            )
+        finally:
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":

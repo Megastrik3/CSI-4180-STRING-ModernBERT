@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import types
+from functools import lru_cache
 from typing import Literal
 
 import torch
@@ -230,6 +230,104 @@ def _cayley_string_attention_forward(
     return attn_output, attn_weights
 
 
+@lru_cache(maxsize=None)
+def _patched_attention_class(base_cls: type[nn.Module]) -> type[nn.Module]:
+    """Return a cached attention subclass overriding `forward` without instance reference cycles."""
+
+    class _PatchedAttention(base_cls):
+        forward = _cayley_string_attention_forward
+
+    _PatchedAttention.__name__ = base_cls.__name__
+    _PatchedAttention.__qualname__ = base_cls.__qualname__
+    return _PatchedAttention
+
+
+@lru_cache(maxsize=None)
+def _patched_coords_model_class(base_cls: type[nn.Module]) -> type[nn.Module]:
+    """Return a cached model subclass injecting 3D `coords` without instance reference cycles."""
+
+    class _PatchedCoordsModel(base_cls):
+        def forward(
+            self,
+            input_ids: torch.LongTensor | None = None,
+            attention_mask: torch.Tensor | None = None,
+            coords: torch.Tensor | None = None,
+            position_ids: torch.Tensor | None = None,
+            inputs_embeds: torch.Tensor | None = None,
+            labels: torch.Tensor | None = None,
+            **kwargs,
+        ):
+            if coords is None:
+                coords = kwargs.pop("coords_3d", None)
+            if coords is None:
+                raise ValueError(
+                    "`coords` tensor of shape [B, N, 3] is required for STRING/3D-RoPE model."
+                )
+
+            for layer in self.model.layers:
+                layer.attn._current_coords = coords
+            try:
+                return super().forward(
+                    input_ids=input_ids,
+                    attention_mask=attention_mask,
+                    position_ids=position_ids,
+                    inputs_embeds=inputs_embeds,
+                    labels=labels,
+                    **kwargs,
+                )
+            finally:
+                for layer in self.model.layers:
+                    layer.attn._current_coords = None
+
+    _PatchedCoordsModel.__name__ = base_cls.__name__
+    _PatchedCoordsModel.__qualname__ = base_cls.__qualname__
+    return _PatchedCoordsModel
+
+
+@lru_cache(maxsize=None)
+def _patched_2d_spatial_model_class(base_cls: type[nn.Module]) -> type[nn.Module]:
+    """Return a cached model subclass adding 2D spatial embeddings without instance reference cycles."""
+
+    class _Patched2DSpatialModel(base_cls):
+        def forward(
+            self,
+            input_ids: torch.LongTensor | None = None,
+            attention_mask: torch.Tensor | None = None,
+            coords: torch.Tensor | None = None,
+            position_ids: torch.Tensor | None = None,
+            inputs_embeds: torch.Tensor | None = None,
+            labels: torch.Tensor | None = None,
+            **kwargs,
+        ):
+            if coords is None:
+                coords = kwargs.pop("coords_3d", None)
+            if coords is None:
+                raise ValueError(
+                    "`coords` tensor of shape [B, N, 3] is required for baseline_2d model."
+                )
+
+            base_embeds = (
+                inputs_embeds
+                if inputs_embeds is not None
+                else self.model.embeddings.tok_embeddings(input_ids)
+            )
+            combined_embeds = base_embeds + self.spatial_emb(coords, attention_mask).to(
+                dtype=base_embeds.dtype
+            )
+            return super().forward(
+                input_ids=None,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                inputs_embeds=combined_embeds,
+                labels=labels,
+                **kwargs,
+            )
+
+    _Patched2DSpatialModel.__name__ = base_cls.__name__
+    _Patched2DSpatialModel.__qualname__ = base_cls.__qualname__
+    return _Patched2DSpatialModel
+
+
 def _patch_modernbert_with_cayley_string(
     model: ModernBertForTokenClassification,
     per_head: bool = False,
@@ -253,44 +351,11 @@ def _patch_modernbert_with_cayley_string(
             use_cayley=use_cayley,
         )
         attn._current_coords = None
-        attn.forward = types.MethodType(_cayley_string_attention_forward, attn)
+        attn.__class__ = _patched_attention_class(type(attn))
 
     # Skip unused 1D RoPE trig computation in ModernBertModel.forward
     model.model.rotary_emb = _NoOpRotaryEmbedding()
-
-    orig_forward = model.forward
-
-    def forward_with_coords(
-        self: ModernBertForTokenClassification,
-        input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        coords: torch.Tensor | None = None,
-        position_ids: torch.Tensor | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.Tensor | None = None,
-        **kwargs,
-    ):
-        if coords is None:
-            coords = kwargs.pop("coords_3d", None)
-        if coords is None:
-            raise ValueError("`coords` tensor of shape [B, N, 3] is required for STRING/3D-RoPE model.")
-
-        for layer in self.model.layers:
-            layer.attn._current_coords = coords
-        try:
-            return orig_forward(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                position_ids=position_ids,
-                inputs_embeds=inputs_embeds,
-                labels=labels,
-                **kwargs,
-            )
-        finally:
-            for layer in self.model.layers:
-                layer.attn._current_coords = None
-
-    model.forward = types.MethodType(forward_with_coords, model)
+    model.__class__ = _patched_coords_model_class(type(model))
     return model
 
 
@@ -299,41 +364,7 @@ def _patch_modernbert_with_2d_spatial(
 ) -> ModernBertForTokenClassification:
     """Attach zero-initialized additive 2D spatial embeddings for baseline_2d."""
     model.spatial_emb = ModernBert2DSpatialEmbedding(model.config.hidden_size)
-    orig_forward = model.forward
-
-    def forward_with_2d_spatial(
-        self: ModernBertForTokenClassification,
-        input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
-        coords: torch.Tensor | None = None,
-        position_ids: torch.Tensor | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        labels: torch.Tensor | None = None,
-        **kwargs,
-    ):
-        if coords is None:
-            coords = kwargs.pop("coords_3d", None)
-        if coords is None:
-            raise ValueError("`coords` tensor of shape [B, N, 3] is required for baseline_2d model.")
-
-        base_embeds = (
-            inputs_embeds
-            if inputs_embeds is not None
-            else self.model.embeddings.tok_embeddings(input_ids)
-        )
-        combined_embeds = base_embeds + self.spatial_emb(coords, attention_mask).to(
-            dtype=base_embeds.dtype
-        )
-        return orig_forward(
-            input_ids=None,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            inputs_embeds=combined_embeds,
-            labels=labels,
-            **kwargs,
-        )
-
-    model.forward = types.MethodType(forward_with_2d_spatial, model)
+    model.__class__ = _patched_2d_spatial_model_class(type(model))
     return model
 
 

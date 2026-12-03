@@ -1,0 +1,33 @@
+{
+  "loss": 0.7320143306149846,
+  "precision": 0.6897058823529412,
+  "recall": 0.653430860327412,
+  "f1": 0.6710785190484707,
+  "per_entity": {
+    "HEADER": {
+      "precision": 0.5074626865671642,
+      "recall": 0.40476190476190477,
+      "f1": 0.4503311258278146,
+      "support": 168
+    },
+    "QUESTION": {
+      "precision": 0.7364672364672364,
+      "recall": 0.6921017402945113,
+      "f1": 0.7135955831608005,
+      "support": 1494
+    },
+    "ANSWER": {
+      "precision": 0.6548223350253807,
+      "recall": 0.6401985111662531,
+      "f1": 0.6474278544542033,
+      "support": 1209
+    }
+  },
+  "report_text": "              precision    recall  f1-score   support\n\n      ANSWER     0.6548    0.6402    0.6474      1209\n      HEADER     0.5075    0.4048    0.4503       168\n    QUESTION     0.7365    0.6921    0.7136      1494\n\n   micro avg     0.6897    0.6534    0.6711      2871\n   macro avg     0.6329    0.5790    0.6038      2871\nweighted avg     0.6887    0.6534    0.6703      2871\n",
+  "eval_samples_per_sec": 84.28441250973741,
+  "eval_time_sec": 1.3406986729241908,
+  "checkpoint": "runs_funsd_plus_ep10/rope_3d/seed_46/best_model.pt",
+  "split": "test",
+  "model_type": "rope_3d",
+  "dataset_name": "funsd_plus"
+}
