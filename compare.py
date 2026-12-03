@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy import stats
+
+from string_modernbert import MODEL_TYPES
 
 
 DEFAULT_ENTITY_TYPES = ("PER", "ORG", "LOC", "MISC")
@@ -145,9 +148,103 @@ def extract_metric_series(
 def _display_name(model_type: str) -> str:
     return {
         "baseline": "Baseline ModernBERT",
+        "baseline_2d": "Baseline ModernBERT + 2D Spatial",
+        "rope_3d": "3D RoPE ModernBERT (P=I)",
+        "rope_3d_per_head": "Per-Head 3D RoPE ModernBERT (P=I)",
         "string": "3D Cayley-STRING ModernBERT",
         "string_per_head": "Per-Head 3D Cayley-STRING ModernBERT",
     }.get(model_type, model_type)
+
+
+def compute_significance_tests(
+    base_runs: list[dict[str, Any]],
+    str_runs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute paired and Welch two-sample t-tests on Test Micro-F1 (percentage points)."""
+    base_by_seed = {
+        int(r["seed"]): float(r["test_metrics"]["f1"]) * 100.0
+        for r in base_runs
+        if "seed" in r and "f1" in r.get("test_metrics", {})
+    }
+    str_by_seed = {
+        int(r["seed"]): float(r["test_metrics"]["f1"]) * 100.0
+        for r in str_runs
+        if "seed" in r and "f1" in r.get("test_metrics", {})
+    }
+    matched_seeds = sorted(set(base_by_seed) & set(str_by_seed))
+
+    result: dict[str, Any] = {
+        "matched_seeds": matched_seeds,
+        "paired": None,
+        "welch": None,
+    }
+
+    if len(matched_seeds) >= 2:
+        b_arr = np.asarray([base_by_seed[s] for s in matched_seeds], dtype=np.float64)
+        s_arr = np.asarray([str_by_seed[s] for s in matched_seeds], dtype=np.float64)
+        diffs = s_arr - b_arr
+        mean_diff = float(np.mean(diffs))
+        sd_diff = float(np.std(diffs, ddof=1))
+        se_diff = sd_diff / float(np.sqrt(len(diffs)))
+        df_paired = len(matched_seeds) - 1
+        t_paired, p_paired = stats.ttest_rel(s_arr, b_arr)
+        t_crit = float(stats.t.ppf(0.975, df=df_paired))
+        ci_low = mean_diff - t_crit * se_diff
+        ci_high = mean_diff + t_crit * se_diff
+        result["paired"] = {
+            "n": len(matched_seeds),
+            "df": df_paired,
+            "mean_diff": mean_diff,
+            "sd_diff": sd_diff,
+            "ci_low": float(ci_low),
+            "ci_high": float(ci_high),
+            "t_stat": float(t_paired),
+            "p_value": float(p_paired),
+        }
+
+    b_all = np.asarray(
+        [float(r["test_metrics"]["f1"]) * 100.0 for r in base_runs if "f1" in r.get("test_metrics", {})],
+        dtype=np.float64,
+    )
+    s_all = np.asarray(
+        [float(r["test_metrics"]["f1"]) * 100.0 for r in str_runs if "f1" in r.get("test_metrics", {})],
+        dtype=np.float64,
+    )
+    if len(b_all) >= 2 and len(s_all) >= 2:
+        t_welch, p_welch = stats.ttest_ind(s_all, b_all, equal_var=False)
+        va = float(np.var(b_all, ddof=1)) / len(b_all)
+        vb = float(np.var(s_all, ddof=1)) / len(s_all)
+        denom = (va ** 2) / (len(b_all) - 1) + (vb ** 2) / (len(s_all) - 1)
+        df_welch = ((va + vb) ** 2 / denom) if denom > 0 else float("nan")
+        result["welch"] = {
+            "df": float(df_welch),
+            "t_stat": float(t_welch),
+            "p_value": float(p_welch),
+        }
+
+    return result
+
+
+def check_run_consistency(
+    base_runs: list[dict[str, Any]],
+    str_runs: list[dict[str, Any]],
+) -> list[str]:
+    """Check for mismatched seeds or hyperparameters across compared runs."""
+    warnings: list[str] = []
+    base_seeds = [int(r.get("seed", -1)) for r in base_runs]
+    str_seeds = [int(r.get("seed", -1)) for r in str_runs]
+    if base_seeds != str_seeds:
+        warnings.append(
+            f"Seed mismatch between compared models: {base_seeds} vs. {str_seeds}."
+        )
+
+    all_runs = base_runs + str_runs
+    hps = [r.get("hyperparameters") for r in all_runs if r.get("hyperparameters")]
+    if hps and any(hp != hps[0] for hp in hps[1:]):
+        warnings.append(
+            "Hyperparameters differ across runs; verify `metrics.json` before drawing conclusions."
+        )
+    return warnings
 
 
 def build_markdown_report(
@@ -240,6 +337,38 @@ def build_markdown_report(
     lines.extend(
         [
             "",
+            "## Statistical Significance (Test Micro-F1)",
+            "",
+        ]
+    )
+    sig = compute_significance_tests(base_runs, str_runs)
+    if sig["paired"] is not None:
+        p_res = sig["paired"]
+        sig_flag = "Yes" if p_res["p_value"] < 0.05 else "No"
+        lines.append(
+            f"- **Paired two-tailed $t$-test** (matched seeds {sig['matched_seeds']}, $df={p_res['df']}$): "
+            f"$\\Delta = {p_res['mean_diff']:+.2f}$ pp, "
+            f"95% CI $[{p_res['ci_low']:+.2f},\\ {p_res['ci_high']:+.2f}]$ pp, "
+            f"$t = {p_res['t_stat']:+.3f}$, $p = {p_res['p_value']:.4f}$ (significant at $\\alpha=0.05$: **{sig_flag}**)"
+        )
+    else:
+        lines.append("- **Paired two-tailed $t$-test**: N/A (fewer than 2 matched seeds).")
+
+    if sig["welch"] is not None:
+        w_res = sig["welch"]
+        lines.append(
+            f"- **Welch's two-sample $t$-test** ($df={w_res['df']:.2f}$): "
+            f"$t = {w_res['t_stat']:+.3f}$, $p = {w_res['p_value']:.4f}$"
+        )
+    else:
+        lines.append("- **Welch's two-sample $t$-test**: N/A (fewer than 2 runs per group).")
+
+    for warn in check_run_consistency(base_runs, str_runs):
+        lines.append(f"- **Warning**: {warn}")
+
+    lines.extend(
+        [
+            "",
             "## Parameters & Throughput",
             "",
             f"| Measurement | {base_label} | {str_label} | Difference |",
@@ -300,14 +429,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--baseline_type",
         type=str,
-        choices=["baseline", "string", "string_per_head"],
+        choices=list(MODEL_TYPES),
         default="baseline",
         help="Model type to use as the reference column.",
     )
     parser.add_argument(
         "--string_type",
         type=str,
-        choices=["baseline", "string", "string_per_head"],
+        choices=list(MODEL_TYPES),
         default="string",
         help="Model type to compare against the reference column.",
     )

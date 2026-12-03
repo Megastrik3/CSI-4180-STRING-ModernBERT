@@ -14,9 +14,9 @@ import torch
 from tqdm import tqdm
 from transformers import get_cosine_schedule_with_warmup
 
-from dataset import create_dataloader, load_all_splits
+from dataset import create_dataloader, load_all_splits, make_collate_fn
 from evaluate import evaluate_model, forward_batch, get_amp_dtype
-from string_modernbert import build_model
+from string_modernbert import MODEL_TYPES, build_model
 
 
 def set_seed(seed: int) -> None:
@@ -37,12 +37,15 @@ def build_optimizer_and_counts(
 ) -> tuple[torch.optim.Optimizer, dict[str, int]]:
     """
     Create decoupled AdamW parameter groups:
-      - Pretrained ModernBERT encoder weights: lr=backbone_lr, weight_decay=weight_decay
-      - Classifier head + rotary_emb STRING params (when model_type=='string'): lr=head_lr, weight_decay=0.0
+      - Pretrained ModernBERT encoder 2D+ weights: lr=backbone_lr, weight_decay=weight_decay
+      - Pretrained ModernBERT encoder 1D weights (bias/LayerNorm): lr=backbone_lr, weight_decay=0.0
+      - Classifier head + rotary_emb / spatial_emb params: lr=head_lr, weight_decay=0.0
     """
-    backbone_params: list[torch.nn.Parameter] = []
+    backbone_decay_params: list[torch.nn.Parameter] = []
+    backbone_no_decay_params: list[torch.nn.Parameter] = []
     head_string_params: list[torch.nn.Parameter] = []
     string_rotary_count = 0
+    spatial_emb_count = 0
     classifier_count = 0
     backbone_count = 0
 
@@ -50,20 +53,30 @@ def build_optimizer_and_counts(
         if not param.requires_grad:
             continue
         is_classifier = name.startswith("classifier.")
-        is_string_rotary = model_type in ("string", "string_per_head") and ".rotary_emb." in name
+        is_string_rotary = (
+            model_type in ("rope_3d", "rope_3d_per_head", "string", "string_per_head")
+            and ".rotary_emb." in name
+        )
+        is_spatial_emb = model_type == "baseline_2d" and name.startswith("spatial_emb.")
 
-        if is_classifier or is_string_rotary:
+        if is_classifier or is_string_rotary or is_spatial_emb:
             head_string_params.append(param)
             if is_string_rotary:
                 string_rotary_count += param.numel()
+            if is_spatial_emb:
+                spatial_emb_count += param.numel()
             if is_classifier:
                 classifier_count += param.numel()
         else:
-            backbone_params.append(param)
+            if param.ndim >= 2:
+                backbone_decay_params.append(param)
+            else:
+                backbone_no_decay_params.append(param)
             backbone_count += param.numel()
 
     param_groups = [
-        {"params": backbone_params, "lr": backbone_lr, "weight_decay": weight_decay},
+        {"params": backbone_decay_params, "lr": backbone_lr, "weight_decay": weight_decay},
+        {"params": backbone_no_decay_params, "lr": backbone_lr, "weight_decay": 0.0},
         {"params": head_string_params, "lr": head_lr, "weight_decay": 0.0},
     ]
     optimizer = torch.optim.AdamW(param_groups)
@@ -76,6 +89,7 @@ def build_optimizer_and_counts(
         "backbone": backbone_count,
         "head": classifier_count,
         "string_rotary": string_rotary_count,
+        "spatial_emb": spatial_emb_count,
     }
     return optimizer, param_stats
 
@@ -108,11 +122,7 @@ def train_single_seed(
         shuffle=True,
         generator=dl_generator,
         num_workers=args.num_workers,
-        collate_fn=create_dataloader(
-            datasets_by_split["train"],
-            pad_token_id=pad_token_id,
-            batch_size=args.batch_size,
-        ).collate_fn,
+        collate_fn=make_collate_fn(pad_token_id),
         pin_memory=torch.cuda.is_available(),
     )
     val_loader = create_dataloader(
@@ -195,9 +205,11 @@ def train_single_seed(
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+            scale_before = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
-            scheduler.step()
+            if scaler.get_scale() >= scale_before:
+                scheduler.step()
 
             batch_size_cur = batch["input_ids"].size(0)
             epoch_loss += float(loss.item()) * batch_size_cur
@@ -338,7 +350,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model_type",
         type=str,
-        choices=["baseline", "string", "string_per_head"],
+        choices=list(MODEL_TYPES),
         required=True,
         help="Model variant to train.",
     )

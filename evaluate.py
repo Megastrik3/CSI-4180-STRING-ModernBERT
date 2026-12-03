@@ -18,7 +18,7 @@ from seqeval.metrics import (
 from tqdm import tqdm
 
 from dataset import create_dataloader, load_or_build_split
-from string_modernbert import build_model
+from string_modernbert import COORDS_MODEL_TYPES, build_model
 
 
 DEFAULT_ENTITY_TYPES = ("PER", "ORG", "LOC", "MISC")
@@ -58,7 +58,7 @@ def forward_batch(
         "attention_mask": attention_mask,
         "labels": labels,
     }
-    if model_type in ("string", "string_per_head"):
+    if model_type in COORDS_MODEL_TYPES:
         kwargs["coords"] = batch["coords"].to(device, non_blocking=True)
 
     return model(**kwargs)
@@ -80,7 +80,6 @@ def evaluate_model(
     amp_enabled = amp_dtype is not None
 
     total_loss = 0.0
-    num_batches = 0
     num_samples = 0
 
     all_true_tags: list[list[str]] = []
@@ -94,12 +93,12 @@ def evaluate_model(
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
             outputs = forward_batch(model, batch, model_type=model_type, device=device)
 
-        total_loss += float(outputs.loss.item())
-        num_batches += 1
+        batch_size_cur = batch["input_ids"].size(0)
+        total_loss += float(outputs.loss.item()) * batch_size_cur
+        num_samples += batch_size_cur
 
         preds = outputs.logits.argmax(dim=-1).cpu().tolist()
         golds = batch["labels"].cpu().tolist()
-        num_samples += len(golds)
 
         for pred_seq, gold_seq in zip(preds, golds):
             sent_true: list[str] = []
@@ -138,7 +137,7 @@ def evaluate_model(
         }
 
     return {
-        "loss": total_loss / max(num_batches, 1),
+        "loss": total_loss / max(num_samples, 1),
         "precision": precision,
         "recall": recall,
         "f1": micro_f1,

@@ -216,10 +216,15 @@ def _cache_file_path(
     max_len: int,
     split: str,
     dataset_name: str = "conll2003",
+    spacy_model: str = "en_core_web_sm",
 ) -> Path:
     model_hash = hashlib.md5(model_name.encode("utf-8")).hexdigest()[:8]
     safe_name = model_name.replace("/", "_")
-    return cache_dir / f"{dataset_name}_{safe_name}_{model_hash}_len{max_len}_{split}.pt"
+    if dataset_name == "funsd":
+        variant = f"val{FUNSD_VAL_RATIO}_seed{FUNSD_SPLIT_SEED}"
+    else:
+        variant = spacy_model.replace("/", "_")
+    return cache_dir / f"{dataset_name}_{safe_name}_{model_hash}_{variant}_len{max_len}_{split}.pt"
 
 
 def _load_raw_dataset(dataset_name: str):
@@ -260,7 +265,12 @@ def load_or_build_split(
     cache_path = Path(cache_dir)
     cache_path.mkdir(parents=True, exist_ok=True)
     split_cache = _cache_file_path(
-        cache_path, model_name, max_len, split, dataset_name=dataset_name
+        cache_path,
+        model_name,
+        max_len,
+        split,
+        dataset_name=dataset_name,
+        spacy_model=spacy_model,
     )
 
     if tokenizer is None:
@@ -340,7 +350,12 @@ def load_all_splits(
         s
         for s in splits
         if not _cache_file_path(
-            cache_path, model_name, max_len, s, dataset_name=dataset_name
+            cache_path,
+            model_name,
+            max_len,
+            s,
+            dataset_name=dataset_name,
+            spacy_model=spacy_model,
         ).exists()
     ]
     raw_dataset = _load_raw_dataset(dataset_name) if missing else None

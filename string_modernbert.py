@@ -17,6 +17,58 @@ from transformers.models.modernbert.modeling_modernbert import (
 )
 
 
+MODEL_TYPES = (
+    "baseline",
+    "baseline_2d",
+    "rope_3d",
+    "rope_3d_per_head",
+    "string",
+    "string_per_head",
+)
+COORDS_MODEL_TYPES = (
+    "baseline_2d",
+    "rope_3d",
+    "rope_3d_per_head",
+    "string",
+    "string_per_head",
+)
+
+
+class _NoOpRotaryEmbedding(nn.Module):
+    """Lightweight stub replacing 1D ModernBertRotaryEmbedding when 3D RoPE is active."""
+
+    def forward(
+        self, x: torch.Tensor, position_ids: torch.Tensor, layer_type: str
+    ) -> tuple[None, None]:
+        return None, None
+
+
+class ModernBert2DSpatialEmbedding(nn.Module):
+    """Zero-initialized 2D spatial coordinate embeddings (x, y in [0, 100]) for baseline_2d."""
+
+    def __init__(self, hidden_size: int, num_bins: int = 101):
+        super().__init__()
+        self.max_bin = num_bins - 1
+        self.pad_bin = num_bins
+        self.x_emb = nn.Embedding(num_bins + 1, hidden_size, padding_idx=self.pad_bin)
+        self.y_emb = nn.Embedding(num_bins + 1, hidden_size, padding_idx=self.pad_bin)
+        with torch.no_grad():
+            self.x_emb.weight.zero_()
+            self.y_emb.weight.zero_()
+
+    def forward(
+        self, coords: torch.Tensor, attention_mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        x_ids = coords[..., 1].round().clamp(0, self.max_bin).long()
+        y_ids = coords[..., 2].round().clamp(0, self.max_bin).long()
+        is_special = (coords[..., 1] == 0.0) & (coords[..., 2] == 0.0)
+        if attention_mask is not None:
+            is_special = is_special | (attention_mask == 0)
+        x_ids = x_ids.masked_fill(is_special, self.pad_bin)
+        y_ids = y_ids.masked_fill(is_special, self.pad_bin)
+        return self.x_emb(x_ids) + self.y_emb(y_ids)
+
+
 def _apply_per_head_rotary_pos_emb(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -42,17 +94,27 @@ class ModernBertCayleySTRING(nn.Module):
       - A in R^{H x head_dim x head_dim}, frequencies in R^{H x 3 x (head_dim // 2)}
     """
 
-    def __init__(self, head_dim: int, inv_freq: torch.Tensor, num_heads: int | None = None):
+    def __init__(
+        self,
+        head_dim: int,
+        inv_freq: torch.Tensor,
+        num_heads: int | None = None,
+        use_cayley: bool = True,
+    ):
         super().__init__()
         if head_dim % 2 != 0:
             raise ValueError(f"head_dim must be even for RoPE, got {head_dim}")
         self.head_dim = head_dim
         self.num_heads = num_heads
         self.per_head = num_heads is not None
+        self.use_cayley = use_cayley
 
         if self.per_head:
-            # Per-head skew-symmetric generator A and 3D frequencies -> P_h = I at step 0
-            self.A = nn.Parameter(torch.zeros(num_heads, head_dim, head_dim, dtype=torch.float32))
+            if self.use_cayley:
+                # Per-head skew-symmetric generator A -> P_h = I at step 0
+                self.A = nn.Parameter(
+                    torch.zeros(num_heads, head_dim, head_dim, dtype=torch.float32)
+                )
             self.frequencies = nn.Parameter(
                 torch.zeros(num_heads, 3, head_dim // 2, dtype=torch.float32)
             )
@@ -61,13 +123,15 @@ class ModernBertCayleySTRING(nn.Module):
                     inv_freq.detach().to(dtype=torch.float32).unsqueeze(0)
                 )
         else:
-            # Layer-shared matrix A initialized to 0 -> S = 0 -> P = I at step 0
-            self.A = nn.Parameter(torch.zeros(head_dim, head_dim, dtype=torch.float32))
+            if self.use_cayley:
+                # Layer-shared matrix A initialized to 0 -> S = 0 -> P = I at step 0
+                self.A = nn.Parameter(torch.zeros(head_dim, head_dim, dtype=torch.float32))
             self.frequencies = nn.Parameter(torch.zeros(3, head_dim // 2, dtype=torch.float32))
             with torch.no_grad():
                 self.frequencies[0].copy_(inv_freq.detach().to(dtype=torch.float32))
 
-        self.register_buffer("eye", torch.eye(head_dim, dtype=torch.float32), persistent=False)
+        if self.use_cayley:
+            self.register_buffer("eye", torch.eye(head_dim, dtype=torch.float32), persistent=False)
 
     def compute_orthogonal_matrix(self) -> torch.Tensor:
         """Compute orthogonal matrix P = (I - S)(I + S)^(-1) via torch.linalg.solve in fp32."""
@@ -125,13 +189,14 @@ def _cayley_string_attention_forward(
     value_states = value_states.transpose(1, 2)
 
     # Apply orthogonal basis transformation P before rotary phases (shared or per-head)
-    P = self.rotary_emb.compute_orthogonal_matrix().to(dtype=query_states.dtype)
-    if P.ndim == 3:
-        query_states = torch.einsum("bhnd,hde->bhne", query_states, P)
-        key_states = torch.einsum("bhnd,hde->bhne", key_states, P)
-    else:
-        query_states = torch.einsum("bhnd,de->bhne", query_states, P)
-        key_states = torch.einsum("bhnd,de->bhne", key_states, P)
+    if self.rotary_emb.use_cayley:
+        P = self.rotary_emb.compute_orthogonal_matrix().to(dtype=query_states.dtype)
+        if P.ndim == 3:
+            query_states = torch.einsum("bhnd,hde->bhne", query_states, P)
+            key_states = torch.einsum("bhnd,hde->bhne", key_states, P)
+        else:
+            query_states = torch.einsum("bhnd,de->bhne", query_states, P)
+            key_states = torch.einsum("bhnd,de->bhne", key_states, P)
 
     cos, sin = self.rotary_emb(qkv, coords)
     if cos.ndim == 4:
@@ -168,6 +233,7 @@ def _cayley_string_attention_forward(
 def _patch_modernbert_with_cayley_string(
     model: ModernBertForTokenClassification,
     per_head: bool = False,
+    use_cayley: bool = True,
 ) -> ModernBertForTokenClassification:
     """Replace rotary_emb and attention forward in every ModernBERT encoder layer."""
     num_heads = model.config.num_attention_heads
@@ -184,9 +250,13 @@ def _patch_modernbert_with_cayley_string(
             head_dim=head_dim,
             inv_freq=layer_inv_freq,
             num_heads=num_heads if per_head else None,
+            use_cayley=use_cayley,
         )
         attn._current_coords = None
         attn.forward = types.MethodType(_cayley_string_attention_forward, attn)
+
+    # Skip unused 1D RoPE trig computation in ModernBertModel.forward
+    model.model.rotary_emb = _NoOpRotaryEmbedding()
 
     orig_forward = model.forward
 
@@ -203,7 +273,7 @@ def _patch_modernbert_with_cayley_string(
         if coords is None:
             coords = kwargs.pop("coords_3d", None)
         if coords is None:
-            raise ValueError("`coords` tensor of shape [B, N, 3] is required for STRING model.")
+            raise ValueError("`coords` tensor of shape [B, N, 3] is required for STRING/3D-RoPE model.")
 
         for layer in self.model.layers:
             layer.attn._current_coords = coords
@@ -224,8 +294,58 @@ def _patch_modernbert_with_cayley_string(
     return model
 
 
+def _patch_modernbert_with_2d_spatial(
+    model: ModernBertForTokenClassification,
+) -> ModernBertForTokenClassification:
+    """Attach zero-initialized additive 2D spatial embeddings for baseline_2d."""
+    model.spatial_emb = ModernBert2DSpatialEmbedding(model.config.hidden_size)
+    orig_forward = model.forward
+
+    def forward_with_2d_spatial(
+        self: ModernBertForTokenClassification,
+        input_ids: torch.LongTensor | None = None,
+        attention_mask: torch.Tensor | None = None,
+        coords: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+        labels: torch.Tensor | None = None,
+        **kwargs,
+    ):
+        if coords is None:
+            coords = kwargs.pop("coords_3d", None)
+        if coords is None:
+            raise ValueError("`coords` tensor of shape [B, N, 3] is required for baseline_2d model.")
+
+        base_embeds = (
+            inputs_embeds
+            if inputs_embeds is not None
+            else self.model.embeddings.tok_embeddings(input_ids)
+        )
+        combined_embeds = base_embeds + self.spatial_emb(coords, attention_mask).to(
+            dtype=base_embeds.dtype
+        )
+        return orig_forward(
+            input_ids=None,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            inputs_embeds=combined_embeds,
+            labels=labels,
+            **kwargs,
+        )
+
+    model.forward = types.MethodType(forward_with_2d_spatial, model)
+    return model
+
+
 def build_model(
-    model_type: Literal["baseline", "string", "string_per_head"],
+    model_type: Literal[
+        "baseline",
+        "baseline_2d",
+        "rope_3d",
+        "rope_3d_per_head",
+        "string",
+        "string_per_head",
+    ],
     model_name: str,
     num_labels: int,
     id2label: dict[int, str] | None = None,
@@ -235,12 +355,15 @@ def build_model(
     Build a ModernBertForTokenClassification model with SDPA attention.
 
     - 'baseline': standard pretrained ModernBERT-base (1D RoPE)
+    - 'baseline_2d': standard 1D-RoPE ModernBERT + additive 2D spatial embeddings
+    - 'rope_3d': layer-shared 3D RoPE without Cayley transform (P = I fixed)
+    - 'rope_3d_per_head': per-head 3D RoPE without Cayley transform (P = I fixed)
     - 'string': layer-shared 3D Cayley-STRING initialized to identity at step 0
     - 'string_per_head': per-head 3D Cayley-STRING initialized to identity at step 0
     """
-    if model_type not in ("baseline", "string", "string_per_head"):
+    if model_type not in MODEL_TYPES:
         raise ValueError(
-            f"Unsupported model_type '{model_type}'. Expected 'baseline', 'string', or 'string_per_head'."
+            f"Unsupported model_type '{model_type}'. Expected one of {MODEL_TYPES}."
         )
 
     extra_kwargs: dict = {}
@@ -256,9 +379,13 @@ def build_model(
         **extra_kwargs,
     )
 
-    if model_type in ("string", "string_per_head"):
+    if model_type == "baseline_2d":
+        model = _patch_modernbert_with_2d_spatial(model)
+    elif model_type in ("rope_3d", "rope_3d_per_head", "string", "string_per_head"):
         model = _patch_modernbert_with_cayley_string(
-            model, per_head=(model_type == "string_per_head")
+            model,
+            per_head=model_type in ("rope_3d_per_head", "string_per_head"),
+            use_cayley=model_type in ("string", "string_per_head"),
         )
 
     return model
