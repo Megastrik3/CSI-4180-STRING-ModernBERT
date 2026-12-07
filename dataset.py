@@ -13,9 +13,10 @@ from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
-
+# Defines datasets and modernBERT model source.
 DEFAULT_MODEL_NAME = "answerdotai/ModernBERT-base"
 SUPPORTED_DATASETS = ("conll2003", "funsd", "funsd_plus")
+# Set labels for CoNLL-2003 dataset
 CONLL_LABELS = [
     "O",
     "B-PER",
@@ -27,6 +28,7 @@ CONLL_LABELS = [
     "B-MISC",
     "I-MISC",
 ]
+# Set labels for FUNSD and FUNSD+ dataset
 FUNSD_LABELS = [
     "O",
     "B-HEADER",
@@ -36,10 +38,13 @@ FUNSD_LABELS = [
     "B-ANSWER",
     "I-ANSWER",
 ]
+# Add ratio for FUNSD validation set since a validation set is not included by default
 FUNSD_VAL_RATIO = 0.15
 FUNSD_SPLIT_SEED = 42
 
 
+# Does the CoNLL-2003 dataset fomr Hugging face with a fall back script if needed.
+# TODO: Remove this dataset since we're not using it in our report.
 def load_conll2003_dataset():
     """Load eriktks/conll2003 across both legacy script-based and Parquet-backed datasets."""
     try:
@@ -47,7 +52,8 @@ def load_conll2003_dataset():
     except RuntimeError:
         return load_dataset("eriktks/conll2003", revision="refs/convert/parquet")
 
-
+# Load the FUNSD dataset and drop the image column. This column is not needed since we are only processing text.
+# This step also creates the validation set from the training set.
 def load_funsd_dataset():
     """Load nielsr/funsd without image decoding and carve a deterministic validation split from train."""
     raw = load_dataset("nielsr/funsd")
@@ -59,7 +65,8 @@ def load_funsd_dataset():
         "test": raw["test"],
     }
 
-
+# This function is used to convert the FUNSD+ dataset bounding boxes to standard coordinates as well as
+# converts the 
 def _convert_funsd_plus_example(example: dict[str, Any]) -> dict[str, Any]:
     """Normalize FUNSD+ pixel bboxes to [0..1000] and convert entity labels to IOB2 ner_tags."""
     image = example["image"]
@@ -110,6 +117,7 @@ def _convert_funsd_plus_example(example: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Load the FUNSD+ dataset, normalize the boudning boxes, construct the IOB2 tags, and create the validation split.
 def load_funsd_plus_dataset():
     """Load konfuzio/funsd_plus, normalize pixel boxes & IOB2 tags, and carve a deterministic val split."""
     raw = load_dataset("konfuzio/funsd_plus")
@@ -146,7 +154,7 @@ def load_funsd_plus_dataset():
         "test": raw["test"],
     }
 
-
+# Scales FUNSD box coordinates to be in a range of values which is closer to those of the 1D linear token positions.
 def _compute_funsd_coords(bboxes: list[list[float | int]]) -> tuple[list[float], list[float]]:
     """Convert FUNSD [x0, y0, x1, y1] (0..1000) boxes to scaled [0..100] center coordinates."""
     x_centers: list[float] = []
@@ -155,6 +163,9 @@ def _compute_funsd_coords(bboxes: list[list[float | int]]) -> tuple[list[float],
         x_centers.append(((float(x0) + float(x1)) * 0.5) / 10.0)
         y_centers.append(((float(y0) + float(y1)) * 0.5) / 10.0)
     return x_centers, y_centers
+
+    """START OF CoNLL-2003 DATALOADER | NOT USED IN THE FINAL PROJECT
+    """
 
 
 def _compute_doc_syntax(doc: spacy.tokens.Doc) -> tuple[list[float], list[float]]:
@@ -202,7 +213,9 @@ def parse_sentences_with_spacy(
 
     return all_depths, all_head_dists
 
-
+# Implements the standard BERT protocol of aligning tags (and in this case bbox coords) to the word_idx instead of 
+# subword_idx. This is because a complete word can be split into multiple tokens under BPE. So, instead of breaking NER tagging
+# we simply track subword and word allignment and use the subword for linear positions, and word_idx for tags and 2D coords.
 def build_subword_example(
     words: list[str],
     ner_tags: list[int],
@@ -253,7 +266,7 @@ def build_subword_example(
         "labels": torch.tensor(labels, dtype=torch.long),
     }
 
-
+# Not used
 class CoNLL3DSyntaxDataset(Dataset):
     """PyTorch Dataset holding CoNLL-2003 subword tokens, labels, and 3D syntactic coordinates."""
 
@@ -267,7 +280,7 @@ class CoNLL3DSyntaxDataset(Dataset):
     def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
         return self.examples[idx]
 
-
+# Pad each batch to the same size. Standard Practice
 def make_collate_fn(pad_token_id: int):
     """Create a dynamic-padding collate_fn preserving [0.0, 0.0, 0.0] coords and -100 labels on pad."""
 
@@ -296,6 +309,8 @@ def make_collate_fn(pad_token_id: int):
 
     return collate_fn
 
+        """The following functions are used for saving the dataset. These are not part of the final project results.
+        """
 
 def _cache_file_path(
     cache_dir: Path,
@@ -467,7 +482,7 @@ def load_all_splits(
 
     return datasets_by_split, tokenizer
 
-
+# Use GPU for loading dataset.
 def create_dataloader(
     dataset: CoNLL3DSyntaxDataset,
     pad_token_id: int,

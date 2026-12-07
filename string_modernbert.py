@@ -16,7 +16,14 @@ from transformers.models.modernbert.modeling_modernbert import (
     rotate_half,
 )
 
+## Of the following model types, we're only going to use:
+# 1. baseline 
+# 2. baseline_2d
+# 3. rope_3d
+# 4. string
 
+
+# Define model ablation types
 MODEL_TYPES = (
     "baseline",
     "baseline_2d",
@@ -25,6 +32,7 @@ MODEL_TYPES = (
     "string",
     "string_per_head",
 )
+# models which require changes to the coordinates.
 COORDS_MODEL_TYPES = (
     "baseline_2d",
     "rope_3d",
@@ -33,7 +41,8 @@ COORDS_MODEL_TYPES = (
     "string_per_head",
 )
 
-
+# Tell ModernBERT to skip 1D rotary calculation when we're doing 2D/3D modifications.
+# Only used to save compute time, otherwise, produces no change.
 class _NoOpRotaryEmbedding(nn.Module):
     """Lightweight stub replacing 1D ModernBertRotaryEmbedding when 3D RoPE is active."""
 
@@ -42,13 +51,17 @@ class _NoOpRotaryEmbedding(nn.Module):
     ) -> tuple[None, None]:
         return None, None
 
+""" Baseline 2D Control Model Definition """
 
+# Here we define the Baseline 2D modernBERT model. This follows a similar process to the original LayoutLM
+# model by discretizing the bbox center coords and converting them to a lookup embedding which will later be
+# added to the token embedding matrix.
 class ModernBert2DSpatialEmbedding(nn.Module):
     """Zero-initialized 2D spatial coordinate embeddings (x, y in [0, 100]) for baseline_2d."""
 
     def __init__(self, hidden_size: int, num_bins: int = 101):
         super().__init__()
-        self.max_bin = num_bins - 1
+        self.max_bin = num_bins - 1 # number of interger bins the x/y bbox center coords should be rounded to
         self.pad_bin = num_bins
         self.x_emb = nn.Embedding(num_bins + 1, hidden_size, padding_idx=self.pad_bin)
         self.y_emb = nn.Embedding(num_bins + 1, hidden_size, padding_idx=self.pad_bin)
@@ -68,7 +81,7 @@ class ModernBert2DSpatialEmbedding(nn.Module):
         y_ids = y_ids.masked_fill(is_special, self.pad_bin)
         return self.x_emb(x_ids) + self.y_emb(y_ids)
 
-
+# This is for the per-head implementation. We are not using that in our final report.
 def _apply_per_head_rotary_pos_emb(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -82,6 +95,10 @@ def _apply_per_head_rotary_pos_emb(
     q_embed = (q.float() * cos_f) + (rotate_half(q.float()) * sin_f)
     k_embed = (k.float() * cos_f) + (rotate_half(k.float()) * sin_f)
     return q_embed.to(orig_dtype), k_embed.to(orig_dtype)
+
+
+"""This is the core of our implementation and is the code responsible for implementing the STRING algorithm"""
+
 
 
 class ModernBertCayleySTRING(nn.Module):
