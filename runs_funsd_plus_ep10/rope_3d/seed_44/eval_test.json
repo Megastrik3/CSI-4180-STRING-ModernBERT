@@ -1,31 +1,31 @@
 {
-  "loss": 0.6343285963598606,
-  "precision": 0.6531014112241549,
-  "recall": 0.6931382793451759,
-  "f1": 0.672524501520784,
+  "loss": 0.6745129101044309,
+  "precision": 0.6519428761208901,
+  "recall": 0.6837338906304423,
+  "f1": 0.6674600476028562,
   "per_entity": {
     "HEADER": {
-      "precision": 0.4430379746835443,
-      "recall": 0.4166666666666667,
-      "f1": 0.42944785276073616,
+      "precision": 0.524822695035461,
+      "recall": 0.44047619047619047,
+      "f1": 0.4789644012944984,
       "support": 168
     },
     "QUESTION": {
-      "precision": 0.7098039215686275,
-      "recall": 0.7269076305220884,
-      "f1": 0.7182539682539683,
+      "precision": 0.7129568106312293,
+      "recall": 0.7182061579651942,
+      "f1": 0.7155718572857619,
       "support": 1494
     },
     "ANSWER": {
-      "precision": 0.6136865342163356,
-      "recall": 0.6898263027295285,
-      "f1": 0.6495327102803737,
+      "precision": 0.5978021978021978,
+      "recall": 0.674937965260546,
+      "f1": 0.6340326340326341,
       "support": 1209
     }
   },
-  "report_text": "              precision    recall  f1-score   support\n\n      ANSWER     0.6137    0.6898    0.6495      1209\n      HEADER     0.4430    0.4167    0.4294       168\n    QUESTION     0.7098    0.7269    0.7183      1494\n\n   micro avg     0.6531    0.6931    0.6725      2871\n   macro avg     0.5888    0.6111    0.5991      2871\nweighted avg     0.6537    0.6931    0.6724      2871\n",
-  "eval_samples_per_sec": 84.97913234445988,
-  "eval_time_sec": 1.3297382178716362,
+  "report_text": "              precision    recall  f1-score   support\n\n      ANSWER     0.5978    0.6749    0.6340      1209\n      HEADER     0.5248    0.4405    0.4790       168\n    QUESTION     0.7130    0.7182    0.7156      1494\n\n   micro avg     0.6519    0.6837    0.6675      2871\n   macro avg     0.6119    0.6112    0.6095      2871\nweighted avg     0.6535    0.6837    0.6674      2871\n",
+  "eval_samples_per_sec": 84.62599262837729,
+  "eval_time_sec": 1.3352871439419687,
   "checkpoint": "runs_funsd_plus_ep10/rope_3d/seed_44/best_model.pt",
   "split": "test",
   "model_type": "rope_3d",

@@ -1,31 +1,31 @@
 {
-  "loss": 0.7677555949287077,
-  "precision": 0.6620825147347741,
-  "recall": 0.7042842215256009,
-  "f1": 0.6825316455696202,
+  "loss": 0.7923286931704631,
+  "precision": 0.680327868852459,
+  "recall": 0.6938349007314525,
+  "f1": 0.6870150025866529,
   "per_entity": {
     "HEADER": {
-      "precision": 0.48214285714285715,
-      "recall": 0.48214285714285715,
-      "f1": 0.48214285714285715,
+      "precision": 0.4301675977653631,
+      "recall": 0.4583333333333333,
+      "f1": 0.4438040345821326,
       "support": 168
     },
     "QUESTION": {
-      "precision": 0.7325049051667757,
-      "recall": 0.749665327978581,
-      "f1": 0.7409857757194839,
+      "precision": 0.7255416940249507,
+      "recall": 0.7396251673360107,
+      "f1": 0.7325157441166722,
       "support": 1494
     },
     "ANSWER": {
-      "precision": 0.6050110537951363,
-      "recall": 0.6790736145574855,
-      "f1": 0.6399064692127825,
+      "precision": 0.6606851549755302,
+      "recall": 0.6699751861042184,
+      "f1": 0.6652977412731007,
       "support": 1209
     }
   },
-  "report_text": "              precision    recall  f1-score   support\n\n      ANSWER     0.6050    0.6791    0.6399      1209\n      HEADER     0.4821    0.4821    0.4821       168\n    QUESTION     0.7325    0.7497    0.7410      1494\n\n   micro avg     0.6621    0.7043    0.6825      2871\n   macro avg     0.6066    0.6370    0.6210      2871\nweighted avg     0.6642    0.7043    0.6833      2871\n",
-  "eval_samples_per_sec": 73.00928461058294,
-  "eval_time_sec": 1.5477483528666198,
+  "report_text": "              precision    recall  f1-score   support\n\n      ANSWER     0.6607    0.6700    0.6653      1209\n      HEADER     0.4302    0.4583    0.4438       168\n    QUESTION     0.7255    0.7396    0.7325      1494\n\n   micro avg     0.6803    0.6938    0.6870      2871\n   macro avg     0.6055    0.6226    0.6139      2871\nweighted avg     0.6809    0.6938    0.6873      2871\n",
+  "eval_samples_per_sec": 73.18081697849306,
+  "eval_time_sec": 1.5441205040551722,
   "checkpoint": "runs_funsd_plus_ep10/string/seed_46/best_model.pt",
   "split": "test",
   "model_type": "string",

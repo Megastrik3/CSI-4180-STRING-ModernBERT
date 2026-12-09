@@ -1,31 +1,31 @@
 {
-  "loss": 0.9812341332435608,
-  "precision": 0.6273291925465838,
-  "recall": 0.6332288401253918,
-  "f1": 0.6302652106084243,
+  "loss": 0.8711153358484791,
+  "precision": 0.6339222614840989,
+  "recall": 0.6248693834900731,
+  "f1": 0.6293632696018242,
   "per_entity": {
     "HEADER": {
-      "precision": 0.46153846153846156,
-      "recall": 0.39285714285714285,
-      "f1": 0.4244372990353697,
+      "precision": 0.43125,
+      "recall": 0.4107142857142857,
+      "f1": 0.42073170731707316,
       "support": 168
     },
     "QUESTION": {
-      "precision": 0.6897506925207756,
-      "recall": 0.6666666666666666,
-      "f1": 0.6780122532334921,
+      "precision": 0.6745602165087957,
+      "recall": 0.6673360107095047,
+      "f1": 0.6709286675639301,
       "support": 1494
     },
     "ANSWER": {
-      "precision": 0.5766590389016019,
-      "recall": 0.6253101736972705,
-      "f1": 0.6,
+      "precision": 0.610738255033557,
+      "recall": 0.6021505376344086,
+      "f1": 0.6064139941690962,
       "support": 1209
     }
   },
-  "report_text": "              precision    recall  f1-score   support\n\n      ANSWER     0.5767    0.6253    0.6000      1209\n      HEADER     0.4615    0.3929    0.4244       168\n    QUESTION     0.6898    0.6667    0.6780      1494\n\n   micro avg     0.6273    0.6332    0.6303      2871\n   macro avg     0.5760    0.5616    0.5675      2871\nweighted avg     0.6288    0.6332    0.6303      2871\n",
-  "eval_samples_per_sec": 81.51267795126638,
-  "eval_time_sec": 1.3862874198239297,
+  "report_text": "              precision    recall  f1-score   support\n\n      ANSWER     0.6107    0.6022    0.6064      1209\n      HEADER     0.4313    0.4107    0.4207       168\n    QUESTION     0.6746    0.6673    0.6709      1494\n\n   micro avg     0.6339    0.6249    0.6294      2871\n   macro avg     0.5722    0.5601    0.5660      2871\nweighted avg     0.6334    0.6249    0.6291      2871\n",
+  "eval_samples_per_sec": 80.76911450364412,
+  "eval_time_sec": 1.3990496329497546,
   "checkpoint": "runs_funsd_plus_ep10/baseline_2d/seed_42/best_model.pt",
   "split": "test",
   "model_type": "baseline_2d",
