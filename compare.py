@@ -1,4 +1,4 @@
-"""Aggregate multi-seed CoNLL-2003 NER runs and generate a Markdown comparison report."""
+"""Aggregate multi-seed NER runs and generate a Markdown comparison report."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from scipy import stats
 from string_modernbert import MODEL_TYPES
 
 
-DEFAULT_ENTITY_TYPES = ("PER", "ORG", "LOC", "MISC")
+DEFAULT_ENTITY_TYPES = ("HEADER", "QUESTION", "ANSWER")
 
 
 def infer_entity_types(runs: list[dict[str, Any]]) -> tuple[str, ...]:
@@ -28,11 +28,11 @@ def infer_entity_types(runs: list[dict[str, Any]]) -> tuple[str, ...]:
 
 
 def infer_dataset_name(runs: list[dict[str, Any]]) -> str:
-    """Infer dataset name from run metadata (defaulting to 'conll2003' for legacy runs)."""
+    """Infer dataset name from run metadata (defaulting to 'funsd_plus')."""
     for run in runs:
         if "dataset_name" in run:
             return str(run["dataset_name"])
-    return "conll2003"
+    return "funsd_plus"
 
 
 def load_runs(
@@ -150,9 +150,7 @@ def _display_name(model_type: str) -> str:
         "baseline": "Baseline ModernBERT",
         "baseline_2d": "Baseline ModernBERT + 2D Spatial",
         "rope_3d": "3D RoPE ModernBERT (P=I)",
-        "rope_3d_per_head": "Per-Head 3D RoPE ModernBERT (P=I)",
         "string": "3D Cayley-STRING ModernBERT",
-        "string_per_head": "Per-Head 3D Cayley-STRING ModernBERT",
     }.get(model_type, model_type)
 
 
@@ -160,7 +158,7 @@ def compute_significance_tests(
     base_runs: list[dict[str, Any]],
     str_runs: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Compute paired and Welch two-sample t-tests on Test Micro-F1 (percentage points)."""
+    """Compute paired two-tailed t-test on Test Micro-F1 (percentage points)."""
     base_by_seed = {
         int(r["seed"]): float(r["test_metrics"]["f1"]) * 100.0
         for r in base_runs
@@ -176,7 +174,6 @@ def compute_significance_tests(
     result: dict[str, Any] = {
         "matched_seeds": matched_seeds,
         "paired": None,
-        "welch": None,
     }
 
     if len(matched_seeds) >= 2:
@@ -200,26 +197,6 @@ def compute_significance_tests(
             "ci_high": float(ci_high),
             "t_stat": float(t_paired),
             "p_value": float(p_paired),
-        }
-
-    b_all = np.asarray(
-        [float(r["test_metrics"]["f1"]) * 100.0 for r in base_runs if "f1" in r.get("test_metrics", {})],
-        dtype=np.float64,
-    )
-    s_all = np.asarray(
-        [float(r["test_metrics"]["f1"]) * 100.0 for r in str_runs if "f1" in r.get("test_metrics", {})],
-        dtype=np.float64,
-    )
-    if len(b_all) >= 2 and len(s_all) >= 2:
-        t_welch, p_welch = stats.ttest_ind(s_all, b_all, equal_var=False)
-        va = float(np.var(b_all, ddof=1)) / len(b_all)
-        vb = float(np.var(s_all, ddof=1)) / len(s_all)
-        denom = (va ** 2) / (len(b_all) - 1) + (vb ** 2) / (len(s_all) - 1)
-        df_welch = ((va + vb) ** 2 / denom) if denom > 0 else float("nan")
-        result["welch"] = {
-            "df": float(df_welch),
-            "t_stat": float(t_welch),
-            "p_value": float(p_welch),
         }
 
     return result
@@ -267,18 +244,10 @@ def build_markdown_report(
 
     entity_types = infer_entity_types(all_runs)
     dataset_name = infer_dataset_name(all_runs)
-    if dataset_name == "funsd_plus":
-        dataset_title = "FUNSD+ Layout NER Benchmark"
-    elif dataset_name == "funsd":
-        dataset_title = "FUNSD Layout NER Benchmark"
-    else:
-        dataset_title = "CoNLL-2003 NER Benchmark"
+    dataset_title = "FUNSD+ Layout NER Benchmark"
 
     if baseline_type == "baseline" and string_type == "string":
-        if dataset_name in ("funsd", "funsd_plus"):
-            title = f"# {dataset_title}: Baseline ModernBERT vs. 3D 2D-Layout Cayley-STRING ModernBERT"
-        else:
-            title = f"# {dataset_title}: Baseline ModernBERT vs. 3D Syntactic Cayley-STRING ModernBERT"
+        title = f"# {dataset_title}: Baseline ModernBERT vs. 3D 2D-Layout Cayley-STRING ModernBERT"
     else:
         title = f"# {dataset_title}: {base_label} vs. {str_label}"
 
@@ -359,15 +328,6 @@ def build_markdown_report(
         )
     else:
         lines.append("- **Paired two-tailed $t$-test**: N/A (fewer than 2 matched seeds).")
-
-    if sig["welch"] is not None:
-        w_res = sig["welch"]
-        lines.append(
-            f"- **Welch's two-sample $t$-test** ($df={w_res['df']:.2f}$): "
-            f"$t = {w_res['t_stat']:+.3f}$, $p = {w_res['p_value']:.4f}$"
-        )
-    else:
-        lines.append("- **Welch's two-sample $t$-test**: N/A (fewer than 2 runs per group).")
 
     for warn in check_run_consistency(base_runs, str_runs):
         lines.append(f"- **Warning**: {warn}")

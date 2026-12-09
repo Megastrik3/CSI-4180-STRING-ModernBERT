@@ -1,4 +1,4 @@
-"""3D Syntactic Cayley-STRING integration for ModernBERT."""
+"""3D Cayley-STRING integration for ModernBERT."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from transformers.models.modernbert.modeling_modernbert import (
     ModernBertAttention,
     apply_rotary_pos_emb,
     eager_attention_forward,
-    rotate_half,
 )
 
 
@@ -21,16 +20,12 @@ MODEL_TYPES = (
     "baseline",
     "baseline_2d",
     "rope_3d",
-    "rope_3d_per_head",
     "string",
-    "string_per_head",
 )
 COORDS_MODEL_TYPES = (
     "baseline_2d",
     "rope_3d",
-    "rope_3d_per_head",
     "string",
-    "string_per_head",
 )
 
 
@@ -69,69 +64,33 @@ class ModernBert2DSpatialEmbedding(nn.Module):
         return self.x_emb(x_ids) + self.y_emb(y_ids)
 
 
-def _apply_per_head_rotary_pos_emb(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    cos: torch.Tensor,
-    sin: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Apply [B, H, N, D] per-head rotary embeddings to [B, H, N, D] query/key tensors."""
-    orig_dtype = q.dtype
-    cos_f = cos.float()
-    sin_f = sin.float()
-    q_embed = (q.float() * cos_f) + (rotate_half(q.float()) * sin_f)
-    k_embed = (k.float() * cos_f) + (rotate_half(k.float()) * sin_f)
-    return q_embed.to(orig_dtype), k_embed.to(orig_dtype)
-
-
 class ModernBertCayleySTRING(nn.Module):
     """
     Drop-in 3D Cayley-STRING rotary module for ModernBERT attention layers.
 
-    Supports both layer-shared parameters (num_heads=None):
+    Uses layer-shared parameters:
       - A in R^{head_dim x head_dim}, frequencies in R^{3 x (head_dim // 2)}
-    and per-head parameters (num_heads=H):
-      - A in R^{H x head_dim x head_dim}, frequencies in R^{H x 3 x (head_dim // 2)}
     """
 
     def __init__(
         self,
         head_dim: int,
         inv_freq: torch.Tensor,
-        num_heads: int | None = None,
         use_cayley: bool = True,
     ):
         super().__init__()
         if head_dim % 2 != 0:
             raise ValueError(f"head_dim must be even for RoPE, got {head_dim}")
         self.head_dim = head_dim
-        self.num_heads = num_heads
-        self.per_head = num_heads is not None
         self.use_cayley = use_cayley
 
-        if self.per_head:
-            if self.use_cayley:
-                # Per-head skew-symmetric generator A -> P_h = I at step 0
-                self.A = nn.Parameter(
-                    torch.zeros(num_heads, head_dim, head_dim, dtype=torch.float32)
-                )
-            self.frequencies = nn.Parameter(
-                torch.zeros(num_heads, 3, head_dim // 2, dtype=torch.float32)
-            )
-            with torch.no_grad():
-                self.frequencies[:, 0, :].copy_(
-                    inv_freq.detach().to(dtype=torch.float32).unsqueeze(0)
-                )
-        else:
-            if self.use_cayley:
-                # Layer-shared matrix A initialized to 0 -> S = 0 -> P = I at step 0
-                self.A = nn.Parameter(torch.zeros(head_dim, head_dim, dtype=torch.float32))
-            self.frequencies = nn.Parameter(torch.zeros(3, head_dim // 2, dtype=torch.float32))
-            with torch.no_grad():
-                self.frequencies[0].copy_(inv_freq.detach().to(dtype=torch.float32))
-
         if self.use_cayley:
+            # Layer-shared matrix A initialized to 0 -> S = 0 -> P = I at step 0
+            self.A = nn.Parameter(torch.zeros(head_dim, head_dim, dtype=torch.float32))
             self.register_buffer("eye", torch.eye(head_dim, dtype=torch.float32), persistent=False)
+        self.frequencies = nn.Parameter(torch.zeros(3, head_dim // 2, dtype=torch.float32))
+        with torch.no_grad():
+            self.frequencies[0].copy_(inv_freq.detach().to(dtype=torch.float32))
 
     def compute_orthogonal_matrix(self) -> torch.Tensor:
         """Compute orthogonal matrix P = (I - S)(I + S)^(-1) via torch.linalg.solve in fp32."""
@@ -149,13 +108,9 @@ class ModernBertCayleySTRING(nn.Module):
         Compute rotary (cos, sin) tensors from 3D coordinates [B, N, 3].
 
         Returns:
-            Tuple of (cos, sin), shape [B, N, head_dim] if layer-shared or
-            [B, num_heads, N, head_dim] if per-head, cast to qkv.dtype.
+            Tuple of (cos, sin) with shape [B, N, head_dim], cast to qkv.dtype.
         """
-        if self.per_head:
-            angles = torch.einsum("bnc,hcp->bhnp", coords.float(), self.frequencies.float())
-        else:
-            angles = torch.einsum("bnc,cp->bnp", coords.float(), self.frequencies.float())
+        angles = torch.einsum("bnc,cp->bnp", coords.float(), self.frequencies.float())
         emb = torch.cat((angles, angles), dim=-1)
         cos = emb.cos().to(dtype=qkv.dtype)
         sin = emb.sin().to(dtype=qkv.dtype)
@@ -188,25 +143,16 @@ def _cayley_string_attention_forward(
     key_states = key_states.transpose(1, 2)
     value_states = value_states.transpose(1, 2)
 
-    # Apply orthogonal basis transformation P before rotary phases (shared or per-head)
+    # Apply orthogonal basis transformation P before rotary phases
     if self.rotary_emb.use_cayley:
         P = self.rotary_emb.compute_orthogonal_matrix().to(dtype=query_states.dtype)
-        if P.ndim == 3:
-            query_states = torch.einsum("bhnd,hde->bhne", query_states, P)
-            key_states = torch.einsum("bhnd,hde->bhne", key_states, P)
-        else:
-            query_states = torch.einsum("bhnd,de->bhne", query_states, P)
-            key_states = torch.einsum("bhnd,de->bhne", key_states, P)
+        query_states = torch.einsum("bhnd,de->bhne", query_states, P)
+        key_states = torch.einsum("bhnd,de->bhne", key_states, P)
 
     cos, sin = self.rotary_emb(qkv, coords)
-    if cos.ndim == 4:
-        query_states, key_states = _apply_per_head_rotary_pos_emb(
-            query_states, key_states, cos, sin
-        )
-    else:
-        query_states, key_states = apply_rotary_pos_emb(
-            query_states, key_states, cos, sin, unsqueeze_dim=1
-        )
+    query_states, key_states = apply_rotary_pos_emb(
+        query_states, key_states, cos, sin, unsqueeze_dim=1
+    )
 
     attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
         self.config._attn_implementation, eager_attention_forward
@@ -330,12 +276,10 @@ def _patched_2d_spatial_model_class(base_cls: type[nn.Module]) -> type[nn.Module
 
 def _patch_modernbert_with_cayley_string(
     model: ModernBertForTokenClassification,
-    per_head: bool = False,
     use_cayley: bool = True,
 ) -> ModernBertForTokenClassification:
     """Replace rotary_emb and attention forward in every ModernBERT encoder layer."""
-    num_heads = model.config.num_attention_heads
-    head_dim = model.config.hidden_size // num_heads
+    head_dim = model.config.hidden_size // model.config.num_attention_heads
 
     for layer in model.model.layers:
         attn = layer.attn
@@ -347,7 +291,6 @@ def _patch_modernbert_with_cayley_string(
         attn.rotary_emb = ModernBertCayleySTRING(
             head_dim=head_dim,
             inv_freq=layer_inv_freq,
-            num_heads=num_heads if per_head else None,
             use_cayley=use_cayley,
         )
         attn._current_coords = None
@@ -373,9 +316,7 @@ def build_model(
         "baseline",
         "baseline_2d",
         "rope_3d",
-        "rope_3d_per_head",
         "string",
-        "string_per_head",
     ],
     model_name: str,
     num_labels: int,
@@ -388,9 +329,7 @@ def build_model(
     - 'baseline': standard pretrained ModernBERT-base (1D RoPE)
     - 'baseline_2d': standard 1D-RoPE ModernBERT + additive 2D spatial embeddings
     - 'rope_3d': layer-shared 3D RoPE without Cayley transform (P = I fixed)
-    - 'rope_3d_per_head': per-head 3D RoPE without Cayley transform (P = I fixed)
     - 'string': layer-shared 3D Cayley-STRING initialized to identity at step 0
-    - 'string_per_head': per-head 3D Cayley-STRING initialized to identity at step 0
     """
     if model_type not in MODEL_TYPES:
         raise ValueError(
@@ -412,11 +351,10 @@ def build_model(
 
     if model_type == "baseline_2d":
         model = _patch_modernbert_with_2d_spatial(model)
-    elif model_type in ("rope_3d", "rope_3d_per_head", "string", "string_per_head"):
+    elif model_type in ("rope_3d", "string"):
         model = _patch_modernbert_with_cayley_string(
             model,
-            per_head=model_type in ("rope_3d_per_head", "string_per_head"),
-            use_cayley=model_type in ("string", "string_per_head"),
+            use_cayley=(model_type == "string"),
         )
 
     return model

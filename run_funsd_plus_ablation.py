@@ -17,15 +17,9 @@ from string_modernbert import MODEL_TYPES
 COMPARISON_PAIRS: tuple[tuple[str, str, str], ...] = (
     ("baseline", "baseline_2d", "baseline_vs_baseline_2d.md"),
     ("baseline", "string", "baseline_vs_string.md"),
-    ("baseline", "string_per_head", "baseline_vs_string_per_head.md"),
     ("baseline_2d", "rope_3d", "baseline_2d_vs_rope_3d.md"),
-    ("baseline_2d", "rope_3d_per_head", "baseline_2d_vs_rope_3d_per_head.md"),
     ("baseline_2d", "string", "baseline_2d_vs_string.md"),
-    ("baseline_2d", "string_per_head", "baseline_2d_vs_string_per_head.md"),
     ("rope_3d", "string", "rope_3d_vs_string.md"),
-    ("rope_3d_per_head", "string_per_head", "rope_3d_per_head_vs_string_per_head.md"),
-    ("rope_3d", "rope_3d_per_head", "rope_3d_shared_vs_per_head.md"),
-    ("string", "string_per_head", "string_shared_vs_per_head.md"),
 )
 
 
@@ -105,8 +99,8 @@ def _build_consolidated_summary(
             "",
             "## Pairwise Statistical Significance (Test Micro-F1)",
             "",
-            "| Comparison | Δ (pp) | 95% Paired CI (pp) | Paired t | p (paired) | p (Welch) |",
-            "| :--- | :---: | :---: | :---: | :---: | :---: |",
+            "| Comparison | Δ (pp) | 95% Paired CI (pp) | Paired t | p (paired) |",
+            "| :--- | :---: | :---: | :---: | :---: |",
         ]
     )
 
@@ -117,7 +111,6 @@ def _build_consolidated_summary(
             continue
         sig = compute_significance_tests(b_runs, s_runs)
         pr = sig.get("paired")
-        wl = sig.get("welch")
         if pr is not None:
             ci = f"[{pr['ci_low']:+.2f}, {pr['ci_high']:+.2f}]"
             t_str = f"{pr['t_stat']:+.3f}"
@@ -125,9 +118,8 @@ def _build_consolidated_summary(
             delta_str = f"{pr['mean_diff']:+.2f}"
         else:
             ci, t_str, p_pair_str, delta_str = "N/A", "N/A", "N/A", "N/A"
-        p_welch_str = f"{wl['p_value']:.4f}" if wl is not None else "N/A"
         lines.append(
-            f"| `{str_t}` − `{base_t}` | {delta_str} | {ci} | {t_str} | {p_pair_str} | {p_welch_str} |"
+            f"| `{str_t}` − `{base_t}` | {delta_str} | {ci} | {t_str} | {p_pair_str} |"
         )
 
     lines.append("")

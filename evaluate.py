@@ -21,7 +21,7 @@ from dataset import SUPPORTED_DATASETS, create_dataloader, load_or_build_split
 from string_modernbert import COORDS_MODEL_TYPES, build_model
 
 
-DEFAULT_ENTITY_TYPES = ("PER", "ORG", "LOC", "MISC")
+DEFAULT_ENTITY_TYPES = ("HEADER", "QUESTION", "ANSWER")
 
 
 def extract_entity_types(label_names: list[str]) -> tuple[str, ...]:
@@ -179,7 +179,7 @@ def parse_args() -> argparse.Namespace:
         type=str,
         choices=list(SUPPORTED_DATASETS),
         default=None,
-        help="Dataset override (defaults to dataset stored in checkpoint, or 'conll2003').",
+        help="Dataset override (defaults to dataset stored in checkpoint, or 'funsd_plus').",
     )
     parser.add_argument("--batch_size", type=int, default=32)
     parser.add_argument("--cache_dir", type=str, default="./cache")
@@ -200,7 +200,7 @@ def main() -> None:
 
     model_type = ckpt["model_type"]
     model_name = ckpt["model_name"]
-    dataset_name = args.dataset or ckpt.get("dataset_name", "conll2003")
+    dataset_name = args.dataset or ckpt.get("dataset_name", "funsd_plus")
     num_labels = int(ckpt["num_labels"])
     max_len = int(ckpt.get("max_len", 128))
     id2label = ckpt.get("id2label")

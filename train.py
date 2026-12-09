@@ -55,7 +55,7 @@ def build_optimizer_and_counts(
             continue
         is_classifier = name.startswith("classifier.")
         is_string_rotary = (
-            model_type in ("rope_3d", "rope_3d_per_head", "string", "string_per_head")
+            model_type in ("rope_3d", "string")
             and ".rotary_emb." in name
         )
         is_spatial_emb = model_type == "baseline_2d" and name.startswith("spatial_emb.")
@@ -352,7 +352,7 @@ def train_single_seed(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Train baseline or 3D Syntactic Cayley-STRING ModernBERT on CoNLL-2003."
+        description="Train baseline or 3D Cayley-STRING ModernBERT on FUNSD+."
     )
     parser.add_argument(
         "--model_type",
@@ -371,8 +371,8 @@ def parse_args() -> argparse.Namespace:
         "--dataset",
         type=str,
         choices=list(SUPPORTED_DATASETS),
-        default="conll2003",
-        help="Dataset to train on ('conll2003' with 3D syntax, or 'funsd'/'funsd_plus' with 2D layout).",
+        default="funsd_plus",
+        help="Dataset to train on ('funsd_plus' with 2D layout).",
     )
     parser.add_argument(
         "--seeds",

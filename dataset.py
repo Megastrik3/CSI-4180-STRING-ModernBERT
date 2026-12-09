@@ -1,4 +1,4 @@
-"""NER dataset loading (CoNLL-2003 with spaCy syntax, FUNSD/FUNSD+ with 2D layout), 3D coordinates, and caching."""
+"""NER dataset loading (FUNSD+ with 2D layout), 3D coordinates, and caching."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import hashlib
 from pathlib import Path
 from typing import Any, Literal
 
-import spacy
 import torch
 from datasets import ClassLabel, Features, Sequence, Value, load_dataset
 from torch.utils.data import DataLoader, Dataset
@@ -15,18 +14,7 @@ from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 
 DEFAULT_MODEL_NAME = "answerdotai/ModernBERT-base"
-SUPPORTED_DATASETS = ("conll2003", "funsd", "funsd_plus")
-CONLL_LABELS = [
-    "O",
-    "B-PER",
-    "I-PER",
-    "B-ORG",
-    "I-ORG",
-    "B-LOC",
-    "I-LOC",
-    "B-MISC",
-    "I-MISC",
-]
+SUPPORTED_DATASETS = ("funsd_plus",)
 FUNSD_LABELS = [
     "O",
     "B-HEADER",
@@ -38,26 +26,6 @@ FUNSD_LABELS = [
 ]
 FUNSD_VAL_RATIO = 0.15
 FUNSD_SPLIT_SEED = 42
-
-
-def load_conll2003_dataset():
-    """Load eriktks/conll2003 across both legacy script-based and Parquet-backed datasets."""
-    try:
-        return load_dataset("eriktks/conll2003")
-    except RuntimeError:
-        return load_dataset("eriktks/conll2003", revision="refs/convert/parquet")
-
-
-def load_funsd_dataset():
-    """Load nielsr/funsd without image decoding and carve a deterministic validation split from train."""
-    raw = load_dataset("nielsr/funsd")
-    raw = raw.remove_columns([col for col in raw["train"].column_names if col == "image"])
-    train_val = raw["train"].train_test_split(test_size=FUNSD_VAL_RATIO, seed=FUNSD_SPLIT_SEED)
-    return {
-        "train": train_val["train"],
-        "validation": train_val["test"],
-        "test": raw["test"],
-    }
 
 
 def _convert_funsd_plus_example(example: dict[str, Any]) -> dict[str, Any]:
@@ -157,61 +125,15 @@ def _compute_funsd_coords(bboxes: list[list[float | int]]) -> tuple[list[float],
     return x_centers, y_centers
 
 
-def _compute_doc_syntax(doc: spacy.tokens.Doc) -> tuple[list[float], list[float]]:
-    """Compute dependency tree depth and signed head distance for each word in a spaCy Doc."""
-    depths: list[float] = []
-    head_dists: list[float] = []
-
-    for token in doc:
-        depth = 0
-        curr = token
-        visited: set[int] = set()
-        while curr.head != curr and curr.i not in visited:
-            visited.add(curr.i)
-            depth += 1
-            curr = curr.head
-        depths.append(float(depth))
-        head_dists.append(float(token.head.i - token.i))
-
-    return depths, head_dists
-
-
-def parse_sentences_with_spacy(
-    sentences: list[list[str]],
-    nlp: spacy.language.Language,
-    batch_size: int = 256,
-    desc: str = "Parsing syntax",
-) -> tuple[list[list[float]], list[list[float]]]:
-    """Parse pre-tokenized word lists via Doc(nlp.vocab, words=words) and nlp.pipeline."""
-    all_depths: list[list[float]] = []
-    all_head_dists: list[list[float]] = []
-
-    for start in tqdm(range(0, len(sentences), batch_size), desc=desc, leave=False):
-        batch_words = sentences[start : start + batch_size]
-        docs = [spacy.tokens.Doc(nlp.vocab, words=words) for words in batch_words]
-        for _name, proc in nlp.pipeline:
-            if hasattr(proc, "pipe"):
-                docs = list(proc.pipe(docs, batch_size=batch_size))
-            else:
-                docs = [proc(doc) for doc in docs]
-
-        for doc in docs:
-            depths, head_dists = _compute_doc_syntax(doc)
-            all_depths.append(depths)
-            all_head_dists.append(head_dists)
-
-    return all_depths, all_head_dists
-
-
 def build_subword_example(
     words: list[str],
     ner_tags: list[int],
-    word_depths: list[float],
-    word_head_dists: list[float],
+    word_x_coords: list[float],
+    word_y_coords: list[float],
     tokenizer: PreTrainedTokenizerBase,
     max_len: int,
 ) -> dict[str, torch.Tensor]:
-    """Tokenize words into subwords and align 3D syntactic coordinates and NER labels."""
+    """Tokenize words into subwords and align 3D layout coordinates and NER labels."""
     encoding = tokenizer(
         words,
         is_split_into_words=True,
@@ -236,8 +158,8 @@ def build_subword_example(
             coords.append(
                 [
                     float(subword_idx),  # 1-indexed subword position
-                    word_depths[word_idx],
-                    word_head_dists[word_idx],
+                    word_x_coords[word_idx],
+                    word_y_coords[word_idx],
                 ]
             )
             if word_idx != prev_word_idx:
@@ -254,8 +176,8 @@ def build_subword_example(
     }
 
 
-class CoNLL3DSyntaxDataset(Dataset):
-    """PyTorch Dataset holding CoNLL-2003 subword tokens, labels, and 3D syntactic coordinates."""
+class NERLayoutDataset(Dataset):
+    """PyTorch Dataset holding subword tokens, labels, and 3D layout coordinates."""
 
     def __init__(self, examples: list[dict[str, torch.Tensor]], label_names: list[str]):
         self.examples = examples
@@ -302,38 +224,18 @@ def _cache_file_path(
     model_name: str,
     max_len: int,
     split: str,
-    dataset_name: str = "conll2003",
-    spacy_model: str = "en_core_web_sm",
+    dataset_name: str = "funsd_plus",
 ) -> Path:
     model_hash = hashlib.md5(model_name.encode("utf-8")).hexdigest()[:8]
     safe_name = model_name.replace("/", "_")
-    if dataset_name in ("funsd", "funsd_plus"):
-        variant = f"val{FUNSD_VAL_RATIO}_seed{FUNSD_SPLIT_SEED}"
-    else:
-        variant = spacy_model.replace("/", "_")
+    variant = f"val{FUNSD_VAL_RATIO}_seed{FUNSD_SPLIT_SEED}"
     return cache_dir / f"{dataset_name}_{safe_name}_{model_hash}_{variant}_len{max_len}_{split}.pt"
 
 
 def _load_raw_dataset(dataset_name: str):
-    if dataset_name == "conll2003":
-        return load_conll2003_dataset()
-    if dataset_name == "funsd":
-        return load_funsd_dataset()
     if dataset_name == "funsd_plus":
         return load_funsd_plus_dataset()
     raise ValueError(f"Unsupported dataset '{dataset_name}'. Expected one of {SUPPORTED_DATASETS}.")
-
-
-def _load_spacy_if_needed(spacy_model: str, nlp: spacy.language.Language | None):
-    if nlp is not None:
-        return nlp
-    try:
-        return spacy.load(spacy_model)
-    except OSError as exc:
-        raise RuntimeError(
-            f"spaCy model '{spacy_model}' is not installed. "
-            f"Install it with: python -m spacy download {spacy_model}"
-        ) from exc
 
 
 def load_or_build_split(
@@ -341,12 +243,10 @@ def load_or_build_split(
     model_name: str = DEFAULT_MODEL_NAME,
     max_len: int = 128,
     cache_dir: str | Path = "./cache",
-    spacy_model: str = "en_core_web_sm",
     raw_dataset: Any | None = None,
     tokenizer: PreTrainedTokenizerBase | None = None,
-    nlp: spacy.language.Language | None = None,
-    dataset_name: Literal["conll2003", "funsd", "funsd_plus"] = "conll2003",
-) -> tuple[CoNLL3DSyntaxDataset, PreTrainedTokenizerBase]:
+    dataset_name: Literal["funsd_plus"] = "funsd_plus",
+) -> tuple[NERLayoutDataset, PreTrainedTokenizerBase]:
     """Load a cached dataset split or extract 3D coordinates, tokenize, align, and cache it."""
     if dataset_name not in SUPPORTED_DATASETS:
         raise ValueError(f"Unsupported dataset '{dataset_name}'. Expected one of {SUPPORTED_DATASETS}.")
@@ -359,7 +259,6 @@ def load_or_build_split(
         max_len,
         split,
         dataset_name=dataset_name,
-        spacy_model=spacy_model,
     )
 
     if tokenizer is None:
@@ -367,35 +266,26 @@ def load_or_build_split(
 
     if split_cache.exists():
         payload = torch.load(split_cache, map_location="cpu", weights_only=False)
-        return CoNLL3DSyntaxDataset(payload["examples"], payload["label_names"]), tokenizer
+        return NERLayoutDataset(payload["examples"], payload["label_names"]), tokenizer
 
     if raw_dataset is None:
         raw_dataset = _load_raw_dataset(dataset_name)
 
     split_data = raw_dataset[split]
-    default_labels = FUNSD_LABELS if dataset_name in ("funsd", "funsd_plus") else CONLL_LABELS
     ner_feature = split_data.features.get("ner_tags")
     if ner_feature is not None and hasattr(ner_feature, "feature") and hasattr(ner_feature.feature, "names"):
         label_names = list(ner_feature.feature.names)
     else:
-        label_names = list(default_labels)
+        label_names = list(FUNSD_LABELS)
 
-    if dataset_name == "conll2003":
-        nlp = _load_spacy_if_needed(spacy_model, nlp)
-        sentences = list(split_data["tokens"])
-        ner_tags_list = list(split_data["ner_tags"])
-        coord1_list, coord2_list = parse_sentences_with_spacy(
-            sentences, nlp, desc=f"Parsing {split} with {spacy_model}"
-        )
-    else:
-        sentences = list(split_data["words"])
-        ner_tags_list = list(split_data["ner_tags"])
-        coord1_list = []
-        coord2_list = []
-        for bboxes in split_data["bboxes"]:
-            xc, yc = _compute_funsd_coords(bboxes)
-            coord1_list.append(xc)
-            coord2_list.append(yc)
+    sentences = list(split_data["words"])
+    ner_tags_list = list(split_data["ner_tags"])
+    coord1_list: list[list[float]] = []
+    coord2_list: list[list[float]] = []
+    for bboxes in split_data["bboxes"]:
+        xc, yc = _compute_funsd_coords(bboxes)
+        coord1_list.append(xc)
+        coord2_list.append(yc)
 
     examples: list[dict[str, torch.Tensor]] = []
     for words, ner_tags, c1, c2 in tqdm(
@@ -408,24 +298,23 @@ def load_or_build_split(
             build_subword_example(
                 words=words,
                 ner_tags=ner_tags,
-                word_depths=c1,
-                word_head_dists=c2,
+                word_x_coords=c1,
+                word_y_coords=c2,
                 tokenizer=tokenizer,
                 max_len=max_len,
             )
         )
 
     torch.save({"examples": examples, "label_names": label_names}, split_cache)
-    return CoNLL3DSyntaxDataset(examples, label_names), tokenizer
+    return NERLayoutDataset(examples, label_names), tokenizer
 
 
 def load_all_splits(
     model_name: str = DEFAULT_MODEL_NAME,
     max_len: int = 128,
     cache_dir: str | Path = "./cache",
-    spacy_model: str = "en_core_web_sm",
-    dataset_name: Literal["conll2003", "funsd", "funsd_plus"] = "conll2003",
-) -> tuple[dict[str, CoNLL3DSyntaxDataset], PreTrainedTokenizerBase]:
+    dataset_name: Literal["funsd_plus"] = "funsd_plus",
+) -> tuple[dict[str, NERLayoutDataset], PreTrainedTokenizerBase]:
     """Load train, validation, and test splits with disk caching."""
     if dataset_name not in SUPPORTED_DATASETS:
         raise ValueError(f"Unsupported dataset '{dataset_name}'. Expected one of {SUPPORTED_DATASETS}.")
@@ -434,7 +323,7 @@ def load_all_splits(
     cache_path = Path(cache_dir)
     splits = ("train", "validation", "test")
 
-    # Only load raw HF dataset (and spaCy for CoNLL) if at least one split is not yet cached
+    # Only load raw HF dataset if at least one split is not yet cached
     missing = [
         s
         for s in splits
@@ -444,23 +333,19 @@ def load_all_splits(
             max_len,
             s,
             dataset_name=dataset_name,
-            spacy_model=spacy_model,
         ).exists()
     ]
     raw_dataset = _load_raw_dataset(dataset_name) if missing else None
-    nlp = _load_spacy_if_needed(spacy_model, None) if (missing and dataset_name == "conll2003") else None
 
-    datasets_by_split: dict[str, CoNLL3DSyntaxDataset] = {}
+    datasets_by_split: dict[str, NERLayoutDataset] = {}
     for split in splits:
         ds, tokenizer = load_or_build_split(
             split=split,
             model_name=model_name,
             max_len=max_len,
             cache_dir=cache_dir,
-            spacy_model=spacy_model,
             raw_dataset=raw_dataset,
             tokenizer=tokenizer,
-            nlp=nlp,
             dataset_name=dataset_name,
         )
         datasets_by_split[split] = ds
@@ -469,13 +354,13 @@ def load_all_splits(
 
 
 def create_dataloader(
-    dataset: CoNLL3DSyntaxDataset,
+    dataset: NERLayoutDataset,
     pad_token_id: int,
     batch_size: int = 32,
     shuffle: bool = False,
     num_workers: int = 0,
 ) -> DataLoader:
-    """Create a DataLoader with dynamic batch padding for 3D syntactic CoNLL-2003 examples."""
+    """Create a DataLoader with dynamic batch padding for 3D layout NER examples."""
     return DataLoader(
         dataset,
         batch_size=batch_size,

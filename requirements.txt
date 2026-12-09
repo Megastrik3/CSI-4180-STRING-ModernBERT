@@ -1,7 +1,6 @@
 torch>=2.4.0
 transformers>=4.48.0
 datasets>=3.0.0
-spacy>=3.7.0
 seqeval>=1.2.2
 numpy>=1.26.0
 scipy>=1.11.0
