@@ -61,45 +61,22 @@ pip install -r requirements.txt
 
 ---
 
-## 4. Training Commands
+## 4. Training Command (FUNSD+ 10-Epoch)
 
 The first run downloads and caches splits under `./cache/`, which subsequent runs reuse automatically:
 
-### Train Baseline ModernBERT on FUNSD+ (Seeds 42, 43, 44)
 ```bash
-python train.py \
+python run_funsd_plus_ablation.py \
   --dataset funsd_plus \
-  --model_type baseline \
-  --model_name answerdotai/ModernBERT-base \
-  --seeds 42 43 44 \
   --epochs 10 \
   --batch_size 4 \
   --max_len 1024 \
-  --backbone_lr 3e-5 \
-  --head_lr 5e-4 \
-  --weight_decay 0.01 \
-  --warmup_ratio 0.1 \
-  --output_dir ./runs_funsd_plus
+  --seeds 42 43 44 45 46 \
+  --output_dir ./runs_funsd_plus_ep10 \
+  --reports_dir ./reports_funsd_plus_ep10
 ```
 
-### Train 3D Cayley-STRING ModernBERT on FUNSD+ (Seeds 42, 43, 44)
-```bash
-python train.py \
-  --dataset funsd_plus \
-  --model_type string \
-  --model_name answerdotai/ModernBERT-base \
-  --seeds 42 43 44 \
-  --epochs 10 \
-  --batch_size 4 \
-  --max_len 1024 \
-  --backbone_lr 3e-5 \
-  --head_lr 5e-4 \
-  --weight_decay 0.01 \
-  --warmup_ratio 0.1 \
-  --output_dir ./runs_funsd_plus
-```
-
-Checkpoints (`best_model.pt`) and run logs (`metrics.json`) are saved under `<output_dir>/<model_type>/seed_<seed>/`.
+This trains all model variants (`baseline`, `baseline_2d`, `rope_3d`, `string`) across seeds `42–46`, saves checkpoints (`best_model.pt`) and run logs (`metrics.json`) under `./runs_funsd_plus_ep10/<model_type>/seed_<seed>/`, and generates comparison reports under `./reports_funsd_plus_ep10/`.
 
 ---
 
@@ -109,10 +86,10 @@ Evaluate any saved checkpoint on the `validation` or `test` split:
 
 ```bash
 # Evaluate Baseline ModernBERT (seed 42) on test split
-python evaluate.py --checkpoint_dir ./runs_funsd_plus/baseline/seed_42 --split test
+python evaluate.py --checkpoint_dir ./runs_funsd_plus_ep10/baseline/seed_42 --split test
 
 # Evaluate 3D Cayley-STRING ModernBERT (seed 42) on test split
-python evaluate.py --checkpoint_dir ./runs_funsd_plus/string/seed_42 --split test
+python evaluate.py --checkpoint_dir ./runs_funsd_plus_ep10/string/seed_42 --split test
 ```
 
 This prints Precision, Recall, Overall Micro-F1, throughput, and the full per-entity (`HEADER`, `QUESTION`, `ANSWER`) `seqeval` classification report, and writes `eval_<split>.json` inside the checkpoint directory.
@@ -124,7 +101,7 @@ This prints Precision, Recall, Overall Micro-F1, throughput, and the full per-en
 After completing multi-seed training for both `baseline` and `string`, aggregate all runs and generate the statistical comparison report:
 
 ```bash
-python compare.py --runs_dir ./runs_funsd_plus --output comparison_report_funsd_plus.md
+python compare.py --runs_dir ./runs_funsd_plus_ep10 --output comparison_report_funsd_plus.md
 ```
 
 This prints the comparison tables to the terminal and writes the markdown report containing:
