@@ -14,12 +14,12 @@ from dataset import SUPPORTED_DATASETS
 from string_modernbert import MODEL_TYPES
 
 
-COMPARISON_PAIRS: tuple[tuple[str, str, str], ...] = (
-    ("baseline", "baseline_2d", "baseline_vs_baseline_2d.md"),
-    ("baseline", "string", "baseline_vs_string.md"),
-    ("baseline_2d", "rope_3d", "baseline_2d_vs_rope_3d.md"),
-    ("baseline_2d", "string", "baseline_2d_vs_string.md"),
-    ("rope_3d", "string", "rope_3d_vs_string.md"),
+COMPARISON_PAIRS: tuple[tuple[str, str], ...] = (
+    ("baseline", "baseline_2d"),
+    ("baseline", "string"),
+    ("baseline_2d", "rope_3d"),
+    ("baseline_2d", "string"),
+    ("rope_3d", "string"),
 )
 
 
@@ -104,7 +104,7 @@ def _build_consolidated_summary(
         ]
     )
 
-    for base_t, str_t, _ in COMPARISON_PAIRS:
+    for base_t, str_t in COMPARISON_PAIRS:
         b_runs = grouped.get(base_t, [])
         s_runs = grouped.get(str_t, [])
         if not b_runs or not s_runs:
@@ -263,25 +263,7 @@ def main() -> None:
                     cmd.append("--no_amp")
                 _run_cmd(cmd, cwd=repo_root)
 
-    # 3. Pairwise statistical comparison reports
-    selected = set(args.models)
-    for base_t, str_t, filename in COMPARISON_PAIRS:
-        if base_t in selected and str_t in selected:
-            cmd = [
-                py,
-                "compare.py",
-                "--runs_dir",
-                str(output_dir),
-                "--baseline_type",
-                base_t,
-                "--string_type",
-                str_t,
-                "--output",
-                str(reports_dir / filename),
-            ]
-            _run_cmd(cmd, cwd=repo_root)
-
-    # 4. Consolidated summary across all models
+    # 3. Consolidated summary across all models
     summary_md = _build_consolidated_summary(output_dir, args.models, args.dataset)
     summary_path = reports_dir / "summary.md"
     summary_path.write_text(summary_md, encoding="utf-8")
